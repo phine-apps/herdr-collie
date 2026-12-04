@@ -1301,5 +1301,242 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
                 hud.dispose();
             }
         });
+
+        it('keeps pre-30ms socket error Acknowledge sticky across subsequent snapshot refresh', async () => {
+            const { EventEmitter } = require('events');
+            const errorsShown: string[] = [];
+            const origShowError = mockVscode.window.showErrorMessage;
+            (mockVscode.window as any).showErrorMessage = async (msg: string) => {
+                errorsShown.push(msg);
+                return 'Acknowledge';
+            };
+
+            let currentAgents: any[] = [
+                { pane_id: 'w1:p1', name: 'claude', agent_status: 'working', workspace_id: 'w1' }
+            ];
+            const client: any = new EventEmitter();
+            client.isConnected = true;
+            client.getSnapshot = async () => ({ agents: currentAgents });
+
+            const hud = new AgentHUD(client as unknown as HerdrSocketClient, () => 'default');
+            try {
+                await hud.refresh();
+                expect(hud.getUrgentCount()).to.equal(0);
+
+                // Socket event fires while snapshot still reflects error on next 30ms refresh
+                currentAgents = [
+                    { pane_id: 'w1:p1', name: 'claude', agent_status: 'error', status_message: 'Crashed', workspace_id: 'w1' }
+                ];
+                client.emit('event', {
+                    event: 'agent.error',
+                    pane_id: 'w1:p1',
+                    name: 'claude',
+                    agent_status: 'error',
+                    status_message: 'Crashed',
+                    workspace_id: 'w1'
+                });
+
+                // Wait for Acknowledge handler (< 30ms) before scheduled 30ms refresh runs
+                await new Promise(r => setTimeout(r, 5));
+                expect(hud.getUrgentCount()).to.equal(0);
+
+                // Wait past the 30ms scheduleEventRefresh window
+                await new Promise(r => setTimeout(r, 60));
+                expect(errorsShown).to.have.lengthOf(1);
+                expect(hud.getUrgentCount()).to.equal(0);
+                expect(hud.getAttentionSummary().errorCount).to.equal(0);
+                expect(hud.getUnacknowledgedAgents()).to.have.lengthOf(0);
+                const enriched = hud.enrichAgentsWithStateMetadata([
+                    {
+                        id: 'w1:p1',
+                        name: 'claude',
+                        status: 'error',
+                        statusType: 'error',
+                        statusIcon: '❌',
+                        isWorking: false,
+                        isBlocked: false,
+                        isError: true,
+                        workspaceId: 'w1'
+                    }
+                ]);
+                expect(enriched[0].errorAcknowledged).to.be.true;
+            } finally {
+                mockVscode.window.showErrorMessage = origShowError;
+                hud.dispose();
+            }
+        });
+
+        it('does not permanently suppress error toast when socket event hits stale focus or disabled notifications, and silences pre-existing errors', async () => {
+            const { EventEmitter } = require('events');
+            const errorsShown: string[] = [];
+            const origShowError = mockVscode.window.showErrorMessage;
+            (mockVscode.window as any).showErrorMessage = async (msg: string) => {
+                errorsShown.push(msg);
+                return undefined;
+            };
+
+            let currentSnapshot: any = {
+                focused_workspace_id: 'w1',
+                focused_pane_id: 'w1:p1',
+                agents: [
+                    { pane_id: 'w1:p0', name: 'pre-err', agent_status: 'error', workspace_id: 'w2' },
+                    { pane_id: 'w1:p1', name: 'focused-err', agent_status: 'working', workspace_id: 'w1' },
+                    { pane_id: 'w1:p2', name: 'muted-err', agent_status: 'working', workspace_id: 'w2' }
+                ]
+            };
+            const client: any = new EventEmitter();
+            client.isConnected = true;
+            client.getSnapshot = async () => currentSnapshot;
+
+            const hud = new AgentHUD(client as unknown as HerdrSocketClient, () => 'default');
+            const restoreTerminal = setMockActiveTerminal({ name: 'Herdr', exitStatus: undefined });
+
+            try {
+                await hud.refresh();
+                expect(errorsShown).to.have.lengthOf(0);
+
+                // 1. Pre-existing error w1:p0 receives a later socket error event -> must stay silent
+                client.emit('event', {
+                    event: 'pane.updated',
+                    pane_id: 'w1:p0',
+                    name: 'pre-err',
+                    agent_status: 'error',
+                    workspace_id: 'w2'
+                });
+                await new Promise(r => setTimeout(r, 10));
+                expect(errorsShown).to.have.lengthOf(0);
+
+                // 2. Socket event for w1:p1 arrives while latestSnapshot still looks focused on w1:p1 -> suppressed initially,
+                // then fires on refresh once snapshot updates focus to w2
+                client.emit('event', {
+                    event: 'agent.error',
+                    pane_id: 'w1:p1',
+                    name: 'focused-err',
+                    agent_status: 'error',
+                    workspace_id: 'w1'
+                });
+                await new Promise(r => setTimeout(r, 10));
+                expect(errorsShown).to.have.lengthOf(0);
+
+                // 3. Socket event for w1:p2 arrives while enableNotifications is temporarily false -> suppressed initially,
+                // then fires once enableNotifications is turned back on before refresh
+                mockState.configurations.set('herdr-collie.agentHUD.enableNotifications', false);
+                client.emit('event', {
+                    event: 'agent.error',
+                    pane_id: 'w1:p2',
+                    name: 'muted-err',
+                    agent_status: 'error',
+                    workspace_id: 'w2'
+                });
+                await new Promise(r => setTimeout(r, 10));
+                expect(errorsShown).to.have.lengthOf(0);
+
+                mockState.configurations.set('herdr-collie.agentHUD.enableNotifications', true);
+                currentSnapshot = {
+                    focused_workspace_id: 'w2',
+                    focused_pane_id: 'w2:other',
+                    agents: [
+                        { pane_id: 'w1:p0', name: 'pre-err', agent_status: 'error', workspace_id: 'w2' },
+                        { pane_id: 'w1:p1', name: 'focused-err', agent_status: 'error', workspace_id: 'w1' },
+                        { pane_id: 'w1:p2', name: 'muted-err', agent_status: 'error', workspace_id: 'w2' }
+                    ]
+                };
+                await hud.refresh();
+                await new Promise(r => setTimeout(r, 15));
+
+                expect(errorsShown).to.have.lengthOf(2);
+                expect(errorsShown.some(m => m.includes("Agent 'focused-err' encountered an error"))).to.be.true;
+                expect(errorsShown.some(m => m.includes("Agent 'muted-err' encountered an error"))).to.be.true;
+                expect(errorsShown.some(m => m.includes("Agent 'pre-err'"))).to.be.false;
+            } finally {
+                restoreTerminal();
+                mockVscode.window.showErrorMessage = origShowError;
+                hud.dispose();
+            }
+        });
+
+        it('acknowledges newly-errored agents in showHUDQuickPick when latestRawAgents was already non-empty (CLI fallback)', async () => {
+            const cp = require('child_process');
+            const origExecFile = cp.execFile;
+            const origCreateQuickPick = mockVscode.window.createQuickPick;
+
+            let cliAgents = [
+                { pane_id: 'w1:p1', name: 'cli-err-1', status: 'working', workspace_id: 'w1' },
+                { pane_id: 'w1:p2', name: 'cli-err-2', status: 'working', workspace_id: 'w1' }
+            ];
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                if (args.includes('agent') && args.includes('list')) {
+                    callback?.(null, JSON.stringify({ agents: cliAgents }), '');
+                    return {} as any;
+                }
+                callback?.(null, JSON.stringify({ workspaces: [{ workspace_id: 'w1', label: 'repo' }], panes: [] }), '');
+                return {} as any;
+            };
+
+            let qpItems: any[] = [];
+            let triggerBtnHandler: ((e: any) => Promise<void>) | undefined;
+            let acceptHandler: (() => Promise<void>) | undefined;
+            let selectedItems: any[] = [];
+            (mockVscode.window as any).createQuickPick = () => ({
+                title: '',
+                placeholder: '',
+                set items(val: any[]) { qpItems = val; },
+                get items() { return qpItems; },
+                get selectedItems() { return selectedItems; },
+                onDidTriggerItemButton: (cb: any) => { triggerBtnHandler = cb; return { dispose: () => {} }; },
+                onDidAccept: (cb: any) => { acceptHandler = cb; return { dispose: () => {} }; },
+                onDidHide: () => ({ dispose: () => {} }),
+                show: () => {},
+                hide: () => {},
+                dispose: () => {}
+            });
+
+            const disconnectedClient: any = {
+                on: () => {},
+                off: () => {},
+                isConnected: false,
+                getSnapshot: async () => null
+            };
+            const hud = new AgentHUD(disconnectedClient as unknown as HerdrSocketClient, () => 'vscode');
+
+            try {
+                // Initial refresh populates latestRawAgents (non-empty) with both agents working
+                await hud.refresh();
+                expect(hud.getUrgentCount()).to.equal(0);
+
+                // Both agents transition to error without an intervening hud.refresh()
+                cliAgents = [
+                    { pane_id: 'w1:p1', name: 'cli-err-1', status: 'error', workspace_id: 'w1' },
+                    { pane_id: 'w1:p2', name: 'cli-err-2', status: 'error', workspace_id: 'w1' }
+                ];
+
+                await hud.showHUDQuickPick();
+                expect(hud.getUrgentCount()).to.equal(2);
+                const item1 = qpItems.find(i => i.agent.id === 'w1:p1');
+                const ackBtn1 = item1.buttons.find((b: any) => String(b.tooltip) === 'Acknowledge');
+                expect(ackBtn1).to.not.be.undefined;
+
+                // Acknowledge cli-err-1 via QuickPick button
+                await triggerBtnHandler?.({ item: item1, button: ackBtn1 });
+                expect(hud.getUrgentCount()).to.equal(1);
+
+                // Accept cli-err-2 via QuickPick accept
+                const item2 = qpItems.find(i => i.agent.id === 'w1:p2');
+                selectedItems = [item2];
+                await acceptHandler?.();
+                expect(hud.getUrgentCount()).to.equal(0);
+                expect(hud.getUnacknowledgedAgents()).to.have.lengthOf(0);
+
+                // Subsequent refresh with agents still in error keeps both acknowledged
+                await hud.refresh();
+                expect(hud.getUrgentCount()).to.equal(0);
+                expect(hud.getUnacknowledgedAgents()).to.have.lengthOf(0);
+            } finally {
+                cp.execFile = origExecFile;
+                (mockVscode.window as any).createQuickPick = origCreateQuickPick;
+                hud.dispose();
+            }
+        });
     });
 });
