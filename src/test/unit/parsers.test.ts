@@ -556,6 +556,77 @@ detached
             });
             expect(parsedSnap[0].latestOutput).to.equal('Compiling TypeScript modules...');
         });
+
+        it('parses OSC 7501 fields (blockedKind, progress, statusMessage) in parseAgents and parseSnapshotAgents with bounds validation', () => {
+            const cliRaw = JSON.stringify({
+                agents: [
+                    { pane_id: 'w1:p1', name: 'claude', agent_status: 'blocked', blocked_kind: 'question', progress: 42.6, status_message: '  Choose DB:\nPostgres or SQLite?  ' },
+                    { pane_id: 'w1:p2', name: 'codex', status: 'error', kind: 'permission', progress: 150, msg: 'Exit code 1' },
+                    { pane_id: 'w1:p3', name: 'agy', status: 'working', progress: 'NaN', kind: 'auth' },
+                    { pane_id: 'w1:p4', name: 'copilot', status: 'idle', blocked_kind: 'question', progress: 50 }
+                ]
+            });
+            const cliAgents = parseAgents(cliRaw);
+            expect(cliAgents[0].blockedKind).to.equal('question');
+            expect(cliAgents[0].progress).to.equal(43);
+            expect(cliAgents[0].statusMessage).to.equal('Choose DB: Postgres or SQLite?');
+            expect(cliAgents[1].statusType).to.equal('error');
+            expect(cliAgents[1].isError).to.be.true;
+            expect(cliAgents[1].blockedKind).to.be.undefined;
+            expect(cliAgents[1].progress).to.be.undefined;
+            expect(cliAgents[1].statusMessage).to.equal('Exit code 1');
+            expect(cliAgents[2].progress).to.be.undefined;
+            expect(cliAgents[2].blockedKind).to.be.undefined;
+            expect(cliAgents[3].blockedKind).to.be.undefined;
+            expect(cliAgents[3].progress).to.be.undefined;
+
+            const snapAgents = parseSnapshotAgents({
+                workspaces: [{ workspace_id: 'w1', label: 'repo' }],
+                panes: [{ pane_id: 'w1:p1', workspace_id: 'w1', kind: 'auth', progress: -5, msg: 'Login required' }],
+                agents: [{ pane_id: 'w1:p1', name: 'claude', agent_status: 'blocked' }]
+            });
+            expect(snapAgents[0].blockedKind).to.equal('auth');
+            expect(snapAgents[0].progress).to.equal(0);
+            expect(snapAgents[0].statusMessage).to.equal('Login required');
+        });
+
+        it('normalizes OSC 7501 edge cases and pane-fallback snapshots', () => {
+            const longMsg = '\x1b[33m' + 'x'.repeat(150) + '\x1b[0m';
+            const cliAgents = parseAgents(JSON.stringify({
+                agents: [
+                    { pane_id: 'w1:p1', name: 'claude', status: 'working', progress: ' 67.4 ', blocked_kind: 'permission', status_message: longMsg },
+                    { pane_id: 'w1:p2', name: 'codex', status: 'working', progress: 120 },
+                    { pane_id: 'w1:p3', name: 'agy', status: 'blocked', blocked_kind: ' PERMISSION ' },
+                    { pane_id: 'w1:p4', name: 'copilot', status: 'blocked', blocked_kind: 'unknown_kind' }
+                ]
+            }));
+            expect(cliAgents[0].progress).to.equal(67);
+            expect(cliAgents[0].blockedKind).to.be.undefined;
+            expect(cliAgents[0].statusMessage).to.have.lengthOf(120);
+            expect(cliAgents[0].statusMessage?.endsWith('...')).to.be.true;
+            expect(cliAgents[1].progress).to.equal(100);
+            expect(cliAgents[2].blockedKind).to.equal('permission');
+            expect(cliAgents[3].blockedKind).to.be.undefined;
+
+            const paneFallback = parseSnapshotAgents({
+                panes: [
+                    {
+                        pane_id: 'w1:p5',
+                        workspace_id: 'w1',
+                        name: 'claude',
+                        agent_status: 'blocked',
+                        blocked_kind: 'question',
+                        progress: 80,
+                        status_message: 'Pick option A or B'
+                    }
+                ],
+                agents: []
+            });
+            expect(paneFallback).to.have.lengthOf(1);
+            expect(paneFallback[0].blockedKind).to.equal('question');
+            expect(paneFallback[0].progress).to.equal(80);
+            expect(paneFallback[0].statusMessage).to.equal('Pick option A or B');
+        });
     });
 
     describe('integration parsing & target normalization', () => {
