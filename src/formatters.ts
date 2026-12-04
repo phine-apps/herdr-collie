@@ -145,9 +145,52 @@ export interface StatusThemeIcon {
     color?: string;
 }
 
+export type AgentAttentionIconMeta = Pick<ParsedAgent, 'statusType' | 'unacknowledgedReason' | 'errorAcknowledged'>;
+export type EffectiveAgentBadgeIcon = '🔴' | '❌' | '✅' | '🟡' | '🟢' | '⚪';
+
+const BADGE_PRIORITY_ORDER: readonly EffectiveAgentBadgeIcon[] = ['🔴', '❌', '✅', '🟡', '🟢', '⚪'];
+
+function isUrgentErrorState(statusIcon?: string, agentMeta?: AgentAttentionIconMeta): boolean {
+    return agentMeta?.unacknowledgedReason === 'error'
+        || (agentMeta?.statusType === 'error' && !agentMeta?.errorAcknowledged)
+        || (statusIcon === '❌' && !agentMeta?.errorAcknowledged);
+}
+
+/**
+ * Resolves the effective badge icon for an agent, taking attention tracker metadata
+ * (unread done, unread/unacked error, acknowledged error) into account.
+ */
+export function getEffectiveAgentBadgeIcon(agent: ParsedAgent): EffectiveAgentBadgeIcon {
+    if (agent.isBlocked || agent.statusType === 'blocked' || agent.statusIcon === '🔴') {
+        return '🔴';
+    }
+    if (agent.unacknowledgedReason === 'error' || (agent.statusType === 'error' && !agent.errorAcknowledged)) {
+        return '❌';
+    }
+    if (agent.errorAcknowledged) {
+        return '⚪';
+    }
+    if (agent.unacknowledgedReason === 'done') {
+        return '✅';
+    }
+    switch (agent.statusIcon) {
+        case '❌':
+        case '🟡':
+        case '🟢':
+        case '⚪':
+            return agent.statusIcon;
+        default:
+            if (agent.statusType === 'working' || agent.isWorking) return '🟢';
+            if (agent.statusType === 'idle') return '🟡';
+            if (agent.statusType === 'error') return '❌';
+            return '⚪';
+    }
+}
+
 /**
  * Maps rolled-up agent status to VS Code ThemeIcon id and color for workspaces:
- * - 🔴 Blocked: circle-filled with charts.red
+ * - 🔴 Blocked / ❌ Error: circle-filled with charts.red
+ * - ✅ Unread Done: circle-filled with charts.blue
  * - 🟡 Idle/Waiting: circle-filled with charts.yellow
  * - 🟢 Working: circle-filled with charts.green
  * - ⚪ Done/Other: circle-filled with charts.gray
@@ -156,7 +199,10 @@ export interface StatusThemeIcon {
 export function getWorkspaceStatusThemeIcon(statusIcon?: string): StatusThemeIcon {
     switch (statusIcon) {
         case '🔴':
+        case '❌':
             return { id: 'circle-filled', color: 'charts.red' };
+        case '✅':
+            return { id: 'circle-filled', color: 'charts.blue' };
         case '🟡':
             return { id: 'circle-filled', color: 'charts.yellow' };
         case '🟢':
@@ -170,14 +216,26 @@ export function getWorkspaceStatusThemeIcon(statusIcon?: string): StatusThemeIco
 
 /**
  * Maps agent status to VS Code ThemeIcon id and color:
- * - Blocked / 🔴: circle-filled with charts.red
+ * - Blocked / 🔴 / Unread or Unacked Error / ❌: circle-filled with charts.red
+ * - Acknowledged Error: circle-filled with charts.gray
+ * - Unread Done / ✅: circle-filled with charts.blue
  * - 🟡 Idle: circle-filled with charts.yellow
  * - 🟢 Working: circle-filled with charts.green
  * - ⚪ Done/Other: circle-filled with charts.gray
  */
-export function getAgentStatusThemeIcon(statusIcon?: string, isBlocked?: boolean): StatusThemeIcon {
-    if (isBlocked || statusIcon === '🔴') {
+export function getAgentStatusThemeIcon(
+    statusIcon?: string,
+    isBlocked?: boolean,
+    agentMeta?: AgentAttentionIconMeta
+): StatusThemeIcon {
+    if (isBlocked || statusIcon === '🔴' || isUrgentErrorState(statusIcon, agentMeta)) {
         return { id: 'circle-filled', color: 'charts.red' };
+    }
+    if (agentMeta?.errorAcknowledged) {
+        return { id: 'circle-filled', color: 'charts.gray' };
+    }
+    if (agentMeta?.unacknowledgedReason === 'done' || statusIcon === '✅') {
+        return { id: 'circle-filled', color: 'charts.blue' };
     }
     switch (statusIcon) {
         case '🟡':
@@ -193,7 +251,8 @@ export function getAgentStatusThemeIcon(statusIcon?: string, isBlocked?: boolean
 
 /**
  * Maps rolled-up agent status to SVG icon filename in media/icons/:
- * - 🔴 Blocked: status-red.svg
+ * - 🔴 Blocked / ❌ Error: status-red.svg
+ * - ✅ Unread Done: status-blue.svg
  * - 🟡 Idle/Waiting: status-yellow.svg
  * - 🟢 Working: status-green.svg
  * - ⚪ Done/Other: status-gray.svg
@@ -202,7 +261,10 @@ export function getAgentStatusThemeIcon(statusIcon?: string, isBlocked?: boolean
 export function getWorkspaceStatusIconFile(statusIcon?: string): string {
     switch (statusIcon) {
         case '🔴':
+        case '❌':
             return 'status-red.svg';
+        case '✅':
+            return 'status-blue.svg';
         case '🟡':
             return 'status-yellow.svg';
         case '🟢':
@@ -216,15 +278,27 @@ export function getWorkspaceStatusIconFile(statusIcon?: string): string {
 
 /**
  * Maps agent status to SVG icon filename in media/icons/:
- * - Blocked / 🔴: status-red.svg
+ * - Blocked / 🔴 / Unread or Unacked Error / ❌: status-red.svg
+ * - Acknowledged Error: status-gray.svg
+ * - Unread Done / ✅: status-blue.svg
  * - 🟡 Idle: status-yellow.svg
  * - 🟢 Working: status-green.svg
  * - ⚪ Done/Other: status-gray.svg
  * - None: status-none.svg
  */
-export function getAgentStatusIconFile(statusIcon?: string, isBlocked?: boolean): string {
-    if (isBlocked || statusIcon === '🔴') {
+export function getAgentStatusIconFile(
+    statusIcon?: string,
+    isBlocked?: boolean,
+    agentMeta?: AgentAttentionIconMeta
+): string {
+    if (isBlocked || statusIcon === '🔴' || isUrgentErrorState(statusIcon, agentMeta)) {
         return 'status-red.svg';
+    }
+    if (agentMeta?.errorAcknowledged) {
+        return 'status-gray.svg';
+    }
+    if (agentMeta?.unacknowledgedReason === 'done' || statusIcon === '✅') {
+        return 'status-blue.svg';
     }
     switch (statusIcon) {
         case '🟡':
@@ -258,21 +332,23 @@ export interface WorkspaceDisplayInfo {
 /**
  * Returns the highest priority status icon for a group of agents, matching Herdr's attention priority:
  * 1. 🔴 Blocked (attention needed immediately)
- * 2. 🟡 Idle / Waiting (ready for prompt / finished task)
- * 3. 🟢 Working (actively running)
- * 4. ⚪ Done / other
+ * 2. ❌ Active unacked or unread Error
+ * 3. ✅ Unread Done
+ * 4. 🟡 Idle / Waiting (ready for prompt / finished task)
+ * 5. 🟢 Working (actively running)
+ * 6. ⚪ Done (acknowledged) / Acknowledged Error
  */
 export function getAggregateStatusIcon(agents: ParsedAgent[]): string | undefined {
     if (!agents || agents.length === 0) {
         return undefined;
     }
-    const priorityOrder: ('🔴' | '🟡' | '🟢' | '⚪')[] = ['🔴', '🟡', '🟢', '⚪'];
-    for (const icon of priorityOrder) {
-        if (agents.some(a => a.statusIcon === icon)) {
+    const effectiveIcons = agents.map(a => getEffectiveAgentBadgeIcon(a));
+    for (const icon of BADGE_PRIORITY_ORDER) {
+        if (effectiveIcons.includes(icon)) {
             return icon;
         }
     }
-    return agents[0]?.statusIcon || '⚪';
+    return effectiveIcons[0] || '⚪';
 }
 
 export function normalizePathForComparison(p?: string): string {
@@ -408,20 +484,19 @@ export function formatWorkspaceDisplay(
 
     // Build agent badges:
     // - If 1 or 2 agents: show names and icons: "claude 🟢, cursor 🟡"
-    // - If 3 or more agents: aggregate by status count prioritizing urgency: "🔴 1, 🟢 2, 🟡 1"
+    // - If 3 or more agents: aggregate by status count prioritizing urgency: "🔴 1, ❌ 1, ✅ 1, 🟢 2, 🟡 1"
     let agentBadges = '';
     if (wsAgents.length > 0 && wsAgents.length <= 2) {
-        agentBadges = wsAgents.map(a => `${a.name || 'Agent'} ${a.statusIcon}`).join(', ');
+        agentBadges = wsAgents.map(a => `${a.name || 'Agent'} ${getEffectiveAgentBadgeIcon(a)}`).join(', ');
     } else if (wsAgents.length > 2) {
-        const iconCounts = new Map<string, number>();
+        const iconCounts = new Map<EffectiveAgentBadgeIcon, number>();
         for (const a of wsAgents) {
-            const icon = a.statusIcon || '⚪';
+            const icon = getEffectiveAgentBadgeIcon(a);
             iconCounts.set(icon, (iconCounts.get(icon) || 0) + 1);
         }
-        const priorityOrder = ['🔴', '🟢', '🟡', '⚪'];
         const sortedIcons = Array.from(iconCounts.keys()).sort((a, b) => {
-            const idxA = priorityOrder.indexOf(a);
-            const idxB = priorityOrder.indexOf(b);
+            const idxA = BADGE_PRIORITY_ORDER.indexOf(a);
+            const idxB = BADGE_PRIORITY_ORDER.indexOf(b);
             const orderA = idxA === -1 ? 999 : idxA;
             const orderB = idxB === -1 ? 999 : idxB;
             return orderA - orderB;
@@ -462,7 +537,7 @@ export function formatWorkspaceDisplay(
     if (wsAgents.length > 0) {
         tooltipLines.push(`\n${l10n.t('Active Agents ({0}):', wsAgents.length)}`);
         for (const a of wsAgents) {
-            tooltipLines.push(`- ${a.statusIcon} ${a.name} (${a.status})`);
+            tooltipLines.push(`- ${getEffectiveAgentBadgeIcon(a)} ${a.name} (${a.status})`);
         }
     } else {
         tooltipLines.push(`\n${l10n.t('Active Agents: (None)')}`);
@@ -532,6 +607,37 @@ export function formatDurationCompact(elapsedMs: number): string {
     return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
 }
 
+function getAgentStateLabel(agent: ParsedAgent): string | undefined {
+    if (agent.isBlocked || agent.statusType === 'blocked') {
+        switch (agent.blockedKind) {
+            case 'question':
+                return l10n.t('Question');
+            case 'auth':
+                return l10n.t('Auth Required');
+            case 'permission':
+                return l10n.t('Permission Needed');
+            default:
+                return l10n.t('Input Needed');
+        }
+    }
+    if (agent.unacknowledgedReason === 'error') {
+        return l10n.t('Error (unread)');
+    }
+    if (agent.errorAcknowledged) {
+        return l10n.t('Error (ack)');
+    }
+    if (agent.statusType === 'error') {
+        return l10n.t('Error');
+    }
+    if (agent.unacknowledgedReason === 'done') {
+        return l10n.t('Done (unread)');
+    }
+    if ((agent.isWorking || agent.statusType === 'working') && typeof agent.progress === 'number') {
+        return l10n.t('Working {0}%', agent.progress);
+    }
+    return undefined;
+}
+
 /**
  * Format agent display information for TreeView, QuickPick, and tooltips (matching Herdr TUI convention)
  */
@@ -549,27 +655,28 @@ export function formatAgentDisplay(
     const wsBadge = wsName && branchPart ? `${wsName} ${branchPart}` : (wsName || branchPart);
 
     const agentName = agent.name && agent.name !== agent.id ? agent.name : 'Agent';
-    const label = `${agent.statusIcon} ${agentName}`;
-    const statusThemeIcon = getAgentStatusThemeIcon(agent.statusIcon, agent.isBlocked);
-    const statusIconFile = getAgentStatusIconFile(agent.statusIcon, agent.isBlocked);
+    const effectiveBadgeIcon = getEffectiveAgentBadgeIcon(agent);
+    const label = `${effectiveBadgeIcon} ${agentName}`;
+    const statusThemeIcon = getAgentStatusThemeIcon(agent.statusIcon, agent.isBlocked, agent);
+    const statusIconFile = getAgentStatusIconFile(agent.statusIcon, agent.isBlocked, agent);
 
     const durationText = (typeof agent.statusChangedAt === 'number' && nowMs >= agent.statusChangedAt)
         ? formatDurationCompact(nowMs - agent.statusChangedAt)
         : undefined;
 
+    const stateLabel = getAgentStateLabel(agent);
     let description = '';
-    if (agent.isBlocked) {
-        const inputNeeded = durationText
-            ? `${l10n.t('Input Needed')} (${durationText})`
-            : l10n.t('Input Needed');
-        description = wsBadge ? `${inputNeeded} • ${wsBadge}` : `${inputNeeded} (${agent.id})`;
+    if (stateLabel) {
+        const stateWithDuration = durationText ? `${stateLabel} (${durationText})` : stateLabel;
+        description = wsBadge ? `${stateWithDuration} • ${wsBadge}` : `${stateWithDuration} (${agent.id})`;
     } else {
         const baseDesc = wsBadge || `(${agent.id})`;
         description = durationText ? `${baseDesc} • ${durationText}` : baseDesc;
     }
 
-    if (agent.latestOutput) {
-        description = `${description} • ${agent.latestOutput}`;
+    const detailSnippet = agent.statusMessage || agent.latestOutput;
+    if (detailSnippet) {
+        description = `${description} • ${detailSnippet}`;
     }
 
     const tooltipLines: string[] = [
@@ -585,6 +692,9 @@ export function formatAgentDisplay(
     tooltipLines.push(l10n.t('Pane ID: {0}', agent.id));
     const statusWithDuration = durationText ? `${agent.status} (${durationText})` : agent.status;
     tooltipLines.push(`${l10n.t('Status: {0}', statusWithDuration)}${agent.isBlocked ? `\n${l10n.t('⚠️ Waiting for user confirmation')}` : ''}`);
+    if (agent.statusMessage) {
+        tooltipLines.push(l10n.t('Status Message: {0}', agent.statusMessage));
+    }
     if (agent.latestOutput) {
         tooltipLines.push(l10n.t('Latest Output: {0}', agent.latestOutput));
     }
@@ -623,10 +733,12 @@ export function sortAgents(
     if (sortOrder === 'priority') {
         const priorityScore = (agent: ParsedAgent): number => {
             if (agent.isBlocked || agent.statusType === 'blocked') return 0;
-            if (agent.isWorking || agent.statusType === 'working') return 1;
-            if (agent.statusType === 'idle') return 2;
-            if (agent.statusType === 'done') return 3;
-            return 4;
+            if (agent.unacknowledgedReason === 'error' || (agent.statusType === 'error' && !agent.errorAcknowledged)) return 1;
+            if (agent.unacknowledgedReason === 'done') return 2;
+            if (agent.isWorking || agent.statusType === 'working') return 3;
+            if (agent.statusType === 'idle') return 4;
+            if (agent.statusType === 'done' || agent.errorAcknowledged) return 5;
+            return 6;
         };
 
         return list.sort((a, b) => {

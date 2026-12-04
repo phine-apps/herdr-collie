@@ -89,6 +89,19 @@ export class HerdrSessionProvider implements vscode.TreeDataProvider<HerdrSessio
     }
 }
 
+function getAgentContextValue(agent: ParsedAgent): 'blockedAgent' | 'errorAgent' | 'unreadDoneAgent' | 'agent' {
+    if (agent.isBlocked || agent.statusType === 'blocked') {
+        return 'blockedAgent';
+    }
+    if (agent.unacknowledgedReason === 'error' || (agent.statusType === 'error' && !agent.errorAcknowledged)) {
+        return 'errorAgent';
+    }
+    if (agent.unacknowledgedReason === 'done') {
+        return 'unreadDoneAgent';
+    }
+    return 'agent';
+}
+
 export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.Disposable {
     private _onDidChangeTreeData: vscode.EventEmitter<vscode.TreeItem | undefined | null | void> = new vscode.EventEmitter<vscode.TreeItem | undefined | null | void>();
     readonly onDidChangeTreeData: vscode.Event<vscode.TreeItem | undefined | null | void> = this._onDidChangeTreeData.event;
@@ -185,7 +198,8 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                 if (snapshot) {
                     if (this.type === 'workspaces') {
                         const parsedWorkspaces = parseSnapshotWorkspaces(snapshot, os.homedir());
-                        const parsedAgents = parseSnapshotAgents(snapshot, parsedWorkspaces);
+                        const rawParsedAgents = parseSnapshotAgents(snapshot, parsedWorkspaces);
+                        const parsedAgents = this.enrichAgents ? this.enrichAgents(rawParsedAgents) : rawParsedAgents;
                         const parsedTabs = parseSnapshotTabs(snapshot);
                         const worktrees = await getWorktreesForCwds(parsedWorkspaces.map(w => w.cwd));
                         const currentRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -248,7 +262,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                                     displayInfo.agentName,
                                     a.id,
                                     vscode.TreeItemCollapsibleState.None,
-                                    a.isBlocked ? 'blockedAgent' : 'agent',
+                                    getAgentContextValue(a),
                                     a.workspaceCwd,
                                     displayInfo.branchName,
                                     false,
@@ -308,7 +322,8 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                     if (pending === 0) {
                         const parsedPanes = parsePanes(rawPanes);
                         const parsedWorkspaces = parseWorkspaces(rawWorkspaces, parsedPanes, os.homedir());
-                        const parsedAgents = parseAgents(rawAgents, parsedWorkspaces);
+                        const rawParsedAgents = parseAgents(rawAgents, parsedWorkspaces);
+                        const parsedAgents = this.enrichAgents ? this.enrichAgents(rawParsedAgents) : rawParsedAgents;
                         const parsedTabs = parseTabs(rawTabs);
                         const worktrees = await getWorktreesForCwds(parsedWorkspaces.map(w => w.cwd));
                         const currentRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -410,7 +425,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                                 displayInfo.agentName,
                                 a.id,
                                 vscode.TreeItemCollapsibleState.None,
-                                a.isBlocked ? 'blockedAgent' : 'agent',
+                                getAgentContextValue(a),
                                 a.workspaceCwd,
                                 displayInfo.branchName,
                                 false,
