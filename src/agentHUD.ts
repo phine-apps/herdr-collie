@@ -177,6 +177,7 @@ export class AgentHUD implements vscode.Disposable {
     private latestRawAgents: ParsedAgent[] = [];
     private latestEnrichedAgents: ParsedAgent[] = [];
     private refreshSequence = 0;
+    private completedRefreshSequence = 0;
     private _onDidChangeBlockedCount = new vscode.EventEmitter<number>();
     public readonly onDidChangeBlockedCount = this._onDidChangeBlockedCount.event;
     private _onDidChangeUrgentCount = new vscode.EventEmitter<number>();
@@ -219,6 +220,7 @@ export class AgentHUD implements vscode.Disposable {
 
     public updateSocketClient(newSocketClient: HerdrSocketClient, options?: { refresh?: boolean }): void {
         this.refreshSequence++;
+        this.completedRefreshSequence = this.refreshSequence;
         this.cleanupSocketEvents();
         this.previousAgentStates.clear();
         this.notifiedBlockedAgents.clear();
@@ -425,6 +427,7 @@ export class AgentHUD implements vscode.Disposable {
 
         this.latestSnapshot = fetchedSnapshot;
         this.processAgentStateTransitions(agents, Date.now(), fetchedSnapshot);
+        this.completedRefreshSequence = seq;
     }
 
     /**
@@ -1304,18 +1307,31 @@ export class AgentHUD implements vscode.Disposable {
     public async showHUDQuickPick(): Promise<void> {
         const sessionName = this.getSessionName();
         const capturedSocketClient = this.socketClient;
-        const seq = ++this.refreshSequence;
+        const startSeq = this.refreshSequence;
+        const startCompletedSeq = this.completedRefreshSequence;
         let fetchedSnapshot: HerdrSessionSnapshot | null = null;
-        let agents = await this.fetchAgentsWithCliFallback(0, capturedSocketClient, sessionName, (snap) => {
+        const fetchedAgents = await this.fetchAgentsWithCliFallback(0, capturedSocketClient, sessionName, (snap) => {
             fetchedSnapshot = snap;
         });
-        if (this.isDisposed || seq !== this.refreshSequence || !this.isNotificationContextValid('HUD', sessionName, capturedSocketClient, false)) {
+        if (!this.isNotificationContextValid('HUD', sessionName, capturedSocketClient, false)) {
             return;
         }
-        this.latestSnapshot = fetchedSnapshot;
+
+        const nowMs = Date.now();
+        const supersededByCompletedRefresh =
+            this.refreshSequence !== startSeq && this.completedRefreshSequence > startCompletedSeq;
+        if (!supersededByCompletedRefresh) {
+            if (this.refreshSequence === startSeq) {
+                this.refreshSequence++;
+            }
+            this.latestSnapshot = fetchedSnapshot;
+            this.processAgentStateTransitions(fetchedAgents, nowMs, fetchedSnapshot, { suppressNotifications: true });
+            this.completedRefreshSequence = Math.max(this.completedRefreshSequence, this.refreshSequence);
+        }
+
+        let agents = sortAgents(this.latestEnrichedAgents, 'priority');
 
         if (agents.length === 0) {
-            this.processAgentStateTransitions([], Date.now(), fetchedSnapshot, { suppressNotifications: true });
             const pick = await vscode.window.showQuickPick([
                 { label: `$(rocket) ` + l10n.t('Launch Agent in Git Worktree...'), action: 'worktree' },
                 { label: `$(terminal) ` + l10n.t('Launch Herdr Terminal'), action: 'terminal' },
@@ -1334,10 +1350,6 @@ export class AgentHUD implements vscode.Disposable {
             }
             return;
         }
-
-        const nowMs = Date.now();
-        this.processAgentStateTransitions(agents, nowMs, fetchedSnapshot, { suppressNotifications: true });
-        agents = sortAgents(this.latestEnrichedAgents, 'priority');
 
         interface AgentQuickPickItem extends vscode.QuickPickItem {
             agent: ParsedAgent;

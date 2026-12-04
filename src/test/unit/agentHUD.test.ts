@@ -1538,5 +1538,104 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
                 hud.dispose();
             }
         });
+
+        it('opens showHUDQuickPick with latestEnrichedAgents instead of aborting when concurrent refresh() advances refreshSequence', async () => {
+            const origCreateQuickPick = mockVscode.window.createQuickPick;
+            let qpItems: any[] = [];
+            let qpShowCount = 0;
+            (mockVscode.window as any).createQuickPick = () => ({
+                title: '',
+                placeholder: '',
+                set items(val: any[]) { qpItems = val; },
+                get items() { return qpItems; },
+                selectedItems: [],
+                onDidTriggerItemButton: () => ({ dispose: () => {} }),
+                onDidAccept: () => ({ dispose: () => {} }),
+                onDidHide: () => ({ dispose: () => {} }),
+                show: () => { qpShowCount++; },
+                hide: () => {},
+                dispose: () => {}
+            });
+
+            let resolveSlowQpFetch!: (snap: any) => void;
+            let snapshotCall = 0;
+            const clientA: any = {
+                on: () => {},
+                off: () => {},
+                isConnected: true,
+                getSnapshot: () => {
+                    snapshotCall++;
+                    if (snapshotCall === 1) {
+                        return new Promise(resolve => { resolveSlowQpFetch = resolve; });
+                    }
+                    if (snapshotCall === 2) {
+                        return Promise.resolve({
+                            agents: [{ pane_id: 'w1:p2', name: 'newer-agent', agent_status: 'blocked', workspace_id: 'w1' }]
+                        });
+                    }
+                    return Promise.resolve({
+                        agents: [{ pane_id: 'w1:p3', name: 'fast-qp-agent', agent_status: 'working', workspace_id: 'w1' }]
+                    });
+                }
+            };
+            const clientB: any = { on: () => {}, off: () => {}, isConnected: true, getSnapshot: async () => ({ agents: [] }) };
+
+            const hud = new AgentHUD(clientA as unknown as HerdrSocketClient, () => 'session-a');
+            try {
+                // Case 1: concurrent refresh() starts and completes while showHUDQuickPick() fetch is pending
+                const qpPromise1 = hud.showHUDQuickPick();
+                await hud.refresh();
+                resolveSlowQpFetch({
+                    agents: [{ pane_id: 'w1:p1', name: 'stale-agent', agent_status: 'working', workspace_id: 'w1' }]
+                });
+                await qpPromise1;
+
+                expect(qpShowCount).to.equal(1);
+                expect(qpItems.map(i => i.agent.id)).to.deep.equal(['w1:p2']);
+                expect(hud.getUrgentCount()).to.equal(1);
+
+                // Case 2: concurrent refresh() starts while showHUDQuickPick() is pending, but showHUDQuickPick() resolves first
+                let resolvePendingRefresh!: (snap: any) => void;
+                let resolveQpFetch2!: (snap: any) => void;
+                let phase2Call = 0;
+                clientA.getSnapshot = () => {
+                    phase2Call++;
+                    if (phase2Call === 1) {
+                        return new Promise(resolve => { resolveQpFetch2 = resolve; });
+                    }
+                    return new Promise(resolve => { resolvePendingRefresh = resolve; });
+                };
+
+                const qpPromise2 = hud.showHUDQuickPick();
+                const refreshPromise2 = hud.refresh();
+                resolveQpFetch2({
+                    agents: [{ pane_id: 'w1:p3', name: 'fast-qp-agent', agent_status: 'working', workspace_id: 'w1' }]
+                });
+                await qpPromise2;
+
+                expect(qpShowCount).to.equal(2);
+                expect(qpItems.map(i => i.agent.id)).to.deep.equal(['w1:p3']);
+
+                resolvePendingRefresh({
+                    agents: [{ pane_id: 'w1:p4', name: 'latest-refresh-agent', agent_status: 'error', workspace_id: 'w1' }]
+                });
+                await refreshPromise2;
+                expect(hud.getUrgentCount()).to.equal(1);
+
+                // Case 3: session switch while showHUDQuickPick() is pending still aborts cleanly
+                let resolveSessionSwitchQp!: (snap: any) => void;
+                clientA.getSnapshot = () => new Promise(resolve => { resolveSessionSwitchQp = resolve; });
+                const qpPromise3 = hud.showHUDQuickPick();
+                hud.updateSocketClient(clientB as unknown as HerdrSocketClient, { refresh: false });
+                resolveSessionSwitchQp({
+                    agents: [{ pane_id: 'w1:p9', name: 'old-session-agent', agent_status: 'working' }]
+                });
+                await qpPromise3;
+                expect(qpShowCount).to.equal(2);
+            } finally {
+                (mockVscode.window as any).createQuickPick = origCreateQuickPick;
+                hud.dispose();
+            }
+        });
     });
 });
