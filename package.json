@@ -584,7 +584,7 @@
         {
           "command": "herdr-collie.acknowledgeAllAgents",
           "when": "view == herdr-collie.agents",
-          "group": "navigation@2"
+          "group": "navigation@3"
         },
         {
           "command": "herdr-collie.selectReviewTarget",

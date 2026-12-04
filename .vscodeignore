@@ -3,6 +3,7 @@
 .github/
 .agent/
 .agents/
+.superpowers/
 .gitignore
 
 # Source & Tests

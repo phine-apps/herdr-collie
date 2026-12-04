@@ -360,6 +360,12 @@ describe('formatters Unit Tests', () => {
 
             const res0 = formatAgentDisplay({ ...workingAgent, progress: 0, statusMessage: undefined });
             expect(res0.description).to.equal('Working 0% • app');
+
+            const resNaN = formatAgentDisplay({ ...workingAgent, progress: Number.NaN, statusMessage: undefined });
+            expect(resNaN.description).to.equal('app');
+
+            const resInf = formatAgentDisplay({ ...workingAgent, progress: Number.POSITIVE_INFINITY, statusMessage: undefined });
+            expect(resInf.description).to.equal('app');
         });
 
         it('formats unread done, unread error, active error, and acknowledged error states', () => {

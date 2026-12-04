@@ -632,7 +632,7 @@ function getAgentStateLabel(agent: ParsedAgent): string | undefined {
     if (agent.unacknowledgedReason === 'done') {
         return l10n.t('Done (unread)');
     }
-    if ((agent.isWorking || agent.statusType === 'working') && typeof agent.progress === 'number') {
+    if ((agent.isWorking || agent.statusType === 'working') && typeof agent.progress === 'number' && Number.isFinite(agent.progress)) {
         return l10n.t('Working {0}%', agent.progress);
     }
     return undefined;

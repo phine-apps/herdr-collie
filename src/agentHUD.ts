@@ -505,42 +505,73 @@ export class AgentHUD implements vscode.Disposable {
         }
         const termName = activeTerminal.name || '';
         const matchesBase =
-            termName === 'Herdr' ||
-            termName === `Herdr (${sessionName})` ||
-            (sessionName === 'default' && termName === 'Herdr (default)');
+            (sessionName === 'default' && (termName === 'Herdr' || termName === 'Herdr (default)')) ||
+            termName === `Herdr (${sessionName})`;
         const matchesWorkspaceTerm =
-            termName.startsWith('Herdr Workspace:') ||
-            termName.startsWith(`Herdr Workspace (${sessionName}):`) ||
-            (sessionName === 'default' && termName.startsWith('Herdr Workspace (default):'));
+            (sessionName === 'default' && (termName.startsWith('Herdr Workspace:') || termName.startsWith('Herdr Workspace (default):'))) ||
+            termName.startsWith(`Herdr Workspace (${sessionName}):`);
         const matchesAgentTerm =
-            termName.startsWith('Herdr Agent:') ||
-            termName.startsWith(`Herdr Agent (${sessionName}):`) ||
-            (sessionName === 'default' && termName.startsWith('Herdr Agent (default):'));
+            (sessionName === 'default' && (termName.startsWith('Herdr Agent:') || termName.startsWith('Herdr Agent (default):'))) ||
+            termName.startsWith(`Herdr Agent (${sessionName}):`);
 
         if (!matchesBase && !matchesWorkspaceTerm && !matchesAgentTerm) {
             return false;
         }
 
-        if (matchesAgentTerm) {
-            const matchesName = Boolean(agent.name && termName.includes(agent.name));
-            const matchesId = Boolean(agent.id && termName.includes(agent.id));
-            if (!matchesName && !matchesId) {
-                return false;
-            }
-        }
+        const focusedPaneId = snapshot
+            ? (snapshot.focused_pane_id ||
+                (Array.isArray(snapshot.panes) ? snapshot.panes.find(p => p?.focused)?.pane_id : undefined))
+            : undefined;
+        const focusedWorkspaceId = snapshot
+            ? (snapshot.focused_workspace_id ||
+                (Array.isArray(snapshot.workspaces) ? snapshot.workspaces.find(w => w?.focused)?.workspace_id : undefined))
+            : undefined;
 
-        if (snapshot) {
-            const focusedPaneId = snapshot.focused_pane_id ||
-                (Array.isArray(snapshot.panes) ? snapshot.panes.find(p => p?.focused)?.pane_id : undefined);
-            if (focusedPaneId && focusedPaneId !== agent.id) {
+        const hasPositiveSnapshotFocus = (): boolean => {
+            if (!focusedPaneId && !focusedWorkspaceId) {
                 return false;
             }
-            const focusedWorkspaceId = snapshot.focused_workspace_id ||
-                (Array.isArray(snapshot.workspaces) ? snapshot.workspaces.find(w => w?.focused)?.workspace_id : undefined);
-            if (focusedWorkspaceId && agent.workspaceId !== focusedWorkspaceId) {
-                if (!(focusedPaneId && focusedPaneId === agent.id && !agent.workspaceId)) {
+            if (focusedPaneId) {
+                if (focusedPaneId !== agent.id) {
                     return false;
                 }
+                if (focusedWorkspaceId && agent.workspaceId && agent.workspaceId !== focusedWorkspaceId) {
+                    return false;
+                }
+                return true;
+            }
+            return Boolean(focusedWorkspaceId && agent.workspaceId === focusedWorkspaceId);
+        };
+
+        if (matchesBase) {
+            return hasPositiveSnapshotFocus();
+        }
+
+        const colonIdx = termName.indexOf(':');
+        const suffix = colonIdx >= 0 ? termName.slice(colonIdx + 1).trim() : '';
+
+        if (matchesWorkspaceTerm) {
+            if (focusedPaneId || focusedWorkspaceId) {
+                return hasPositiveSnapshotFocus();
+            }
+            return Boolean(suffix && (suffix === agent.workspaceLabel || suffix === agent.workspaceId));
+        }
+
+        const matchesAgentSuffix = Boolean(
+            suffix && (
+                suffix === agent.id ||
+                (Boolean(agent.name) && (suffix === agent.name || suffix.startsWith(`${agent.name} [`)))
+            )
+        );
+        if (!matchesAgentSuffix) {
+            return false;
+        }
+        if (focusedPaneId && focusedPaneId !== agent.id) {
+            return false;
+        }
+        if (focusedWorkspaceId && agent.workspaceId !== focusedWorkspaceId) {
+            if (!(focusedPaneId && focusedPaneId === agent.id && !agent.workspaceId)) {
+                return false;
             }
         }
 
@@ -610,9 +641,13 @@ export class AgentHUD implements vscode.Disposable {
             } else {
                 this.notifiedErrorAgents.delete(agent.id);
                 this.pendingSocketErrorAgents.delete(agent.id);
-                const pendingAckAt = this.pendingAcknowledgedErrors.get(agent.id);
-                if (pendingAckAt !== undefined && nowMs - pendingAckAt > 2000) {
+                if (agent.statusType === 'working') {
                     this.pendingAcknowledgedErrors.delete(agent.id);
+                } else {
+                    const pendingAckAt = this.pendingAcknowledgedErrors.get(agent.id);
+                    if (pendingAckAt !== undefined && nowMs - pendingAckAt > 2000) {
+                        this.pendingAcknowledgedErrors.delete(agent.id);
+                    }
                 }
             }
             this.previousAgentStates.set(agent.id, {
@@ -815,9 +850,12 @@ export class AgentHUD implements vscode.Disposable {
         const finalizeDone = async (
             diagnosticErrors: number,
             autoVerifyPassed: boolean,
-            withErrorsSummary?: AutoVerifyDiagnosticsSummary
+            withErrorsSummary?: AutoVerifyDiagnosticsSummary,
+            options?: { suppressToast?: boolean }
         ): Promise<void> => {
-            if (!isFocusedActive && this.attentionTracker.markUnreadDone(agent.id)) {
+            const latest = this.latestRawAgents.find(a => a.id === agent.id);
+            const stillMarkable = Boolean(latest && latest.statusType !== 'working');
+            if (!isFocusedActive && stillMarkable && this.attentionTracker.markUnreadDone(agent.id)) {
                 this.refreshFromCachedState(true);
             }
             const eventAgent = this.latestEnrichedAgents.find(a => a.id === agent.id) ?? agent;
@@ -827,7 +865,7 @@ export class AgentHUD implements vscode.Disposable {
                 diagnosticErrors,
                 autoVerifyPassed
             });
-            if (enableNotifications && !isFocusedActive) {
+            if (enableNotifications && !isFocusedActive && !options?.suppressToast) {
                 if (withErrorsSummary) {
                     await this.triggerDoneWithErrorsNotification(agent, withErrorsSummary, sessionName, capturedSocketClient);
                 } else {
@@ -865,7 +903,7 @@ export class AgentHUD implements vscode.Disposable {
                     if (enableNotifications) {
                         vscode.window.showErrorMessage(l10n.t("Failed to send diagnostic error(s) back to '{0}'.", agent.name));
                     }
-                    await finalizeDone(summary.totalErrors, false);
+                    await finalizeDone(summary.totalErrors, false, undefined, { suppressToast: true });
                     return;
                 }
                 this.autoVerifyRetryCounts.set(agent.id, attempt);
@@ -1175,7 +1213,7 @@ export class AgentHUD implements vscode.Disposable {
         if (a.unacknowledgedReason === 'done') {
             return `${a.status} (unread)`;
         }
-        if ((a.isWorking || a.statusType === 'working') && typeof a.progress === 'number') {
+        if ((a.isWorking || a.statusType === 'working') && typeof a.progress === 'number' && Number.isFinite(a.progress)) {
             return `${a.status} ${a.progress}%`;
         }
         return a.status;
@@ -1191,11 +1229,17 @@ export class AgentHUD implements vscode.Disposable {
             this._onDidChangeBlockedCount.fire(blockedCount);
         }
 
+        const prevSummary = this.currentAttentionSummary;
         const summary = this.attentionTracker.getSummary(agents);
         this.currentAttentionSummary = summary;
+        const urgentCompositionChanged =
+            prevSummary.blockedCount !== summary.blockedCount ||
+            prevSummary.errorCount !== summary.errorCount;
         if (this.currentUrgentCount !== summary.urgentCount) {
             this.currentUrgentCount = summary.urgentCount;
             this._onDidChangeUrgentCount.fire(summary.urgentCount);
+        } else if (urgentCompositionChanged) {
+            this._onDidChangeAttentionState.fire();
         }
 
         if (agents.length === 0) {

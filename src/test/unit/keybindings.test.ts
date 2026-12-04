@@ -59,7 +59,7 @@ describe('Keybindings & Command Configuration in package.json', () => {
         const ackAllTitle = (menus['view/title'] || []).find((m: any) => m.command === 'herdr-collie.acknowledgeAllAgents');
         expect(ackAllTitle).to.exist;
         expect(ackAllTitle.when).to.equal('view == herdr-collie.agents');
-        expect(ackAllTitle.group).to.equal('navigation@2');
+        expect(ackAllTitle.group).to.equal('navigation@3');
 
         const peekItem = (menus['view/item/context'] || []).find((m: any) => m.command === 'herdr-collie.peekAgentOutput');
         expect(peekItem?.when).to.include('errorAgent');

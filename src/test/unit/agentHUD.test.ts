@@ -1182,11 +1182,21 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
             }
         });
 
-        it('marks unreadDone and emits onDidChangeAttentionState + onDidAgentDone when auto-verify send fails asynchronously', async () => {
+        it('marks unreadDone and emits onDidChangeAttentionState + onDidAgentDone when auto-verify send fails asynchronously without firing contradictory done toast', async () => {
             const cp = require('child_process');
             const origExecFile = cp.execFile;
             const origShowError = mockVscode.window.showErrorMessage;
-            (mockVscode.window as any).showErrorMessage = async () => undefined;
+            const origShowInfo = mockVscode.window.showInformationMessage;
+            const errorsShown: string[] = [];
+            const infoShown: string[] = [];
+            (mockVscode.window as any).showErrorMessage = async (msg: string) => {
+                errorsShown.push(msg);
+                return undefined;
+            };
+            (mockVscode.window as any).showInformationMessage = async (msg: string) => {
+                infoShown.push(msg);
+                return undefined;
+            };
             (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
                 const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
                 callback?.(new Error('cli fallback failed'), '', 'cli fallback failed');
@@ -1231,9 +1241,13 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
                 expect(doneEvents).to.have.lengthOf(1);
                 expect(doneEvents[0].diagnosticErrors).to.equal(1);
                 expect(doneEvents[0].autoVerifyPassed).to.be.false;
+                expect(errorsShown.some(m => m.includes("Failed to send diagnostic error(s) back to 'claude'."))).to.be.true;
+                expect(infoShown.some(m => m.includes('finished its task!'))).to.be.false;
+                expect(infoShown).to.have.lengthOf(0);
             } finally {
                 cp.execFile = origExecFile;
                 mockVscode.window.showErrorMessage = origShowError;
+                mockVscode.window.showInformationMessage = origShowInfo;
                 hud.dispose();
             }
         });
@@ -1634,6 +1648,331 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
                 expect(qpShowCount).to.equal(2);
             } finally {
                 (mockVscode.window as any).createQuickPick = origCreateQuickPick;
+                hud.dispose();
+            }
+        });
+
+        it('does not mark unreadDone when agent resumes working or vanishes while auto-verify send fails', async () => {
+            const cp = require('child_process');
+            const origExecFile = cp.execFile;
+            const origShowError = mockVscode.window.showErrorMessage;
+            (mockVscode.window as any).showErrorMessage = async () => undefined;
+            (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                callback?.(new Error('cli fallback failed'), '', 'cli fallback failed');
+                return {} as any;
+            };
+
+            let rejectSend!: (err: Error) => void;
+            let currentAgents: any[] = [
+                { pane_id: 'w1:p1', name: 'claude', agent_status: 'working', workspace_id: 'w1', workspace_cwd: '/workspace/app' }
+            ];
+            const client: any = {
+                on: () => {},
+                off: () => {},
+                isConnected: true,
+                sendAgentPrompt: () => new Promise<void>((_resolve, reject) => {
+                    rejectSend = reject;
+                }),
+                getSnapshot: async () => ({ agents: currentAgents })
+            };
+
+            const hud = new AgentHUD(client as unknown as HerdrSocketClient, () => 'default');
+            try {
+                mockState.configurations.set('herdr-collie.agentHUD.autoVerifyDiagnostics', 'auto');
+                mockState.workspaceDiagnostics = [
+                    [MockUri.file('/workspace/app/src/a.ts'), [new MockDiagnostic(new MockRange(0, 0, 0, 1), 'Err 1', MockDiagnosticSeverity.Error)]]
+                ];
+
+                await hud.refresh();
+                currentAgents = [
+                    { pane_id: 'w1:p1', name: 'claude', agent_status: 'done', workspace_id: 'w1', workspace_cwd: '/workspace/app' }
+                ];
+                await hud.refresh();
+
+                // Agent resumes working before sendPromptToAgent settles with failure
+                currentAgents = [
+                    { pane_id: 'w1:p1', name: 'claude', agent_status: 'working', workspace_id: 'w1', workspace_cwd: '/workspace/app' }
+                ];
+                await hud.refresh();
+                rejectSend(new Error('socket send failed'));
+                await new Promise(r => setTimeout(r, 20));
+                expect(hud.getAttentionSummary().unreadDoneCount).to.equal(0);
+
+                // Agent transitions to done, then vanishes before sendPromptToAgent fails
+                currentAgents = [
+                    { pane_id: 'w1:p1', name: 'claude', agent_status: 'done', workspace_id: 'w1', workspace_cwd: '/workspace/app' }
+                ];
+                await hud.refresh();
+                currentAgents = [];
+                await hud.refresh();
+                rejectSend(new Error('socket send failed'));
+                await new Promise(r => setTimeout(r, 20));
+                expect(hud.getAttentionSummary().unreadDoneCount).to.equal(0);
+            } finally {
+                cp.execFile = origExecFile;
+                mockVscode.window.showErrorMessage = origShowError;
+                hud.dispose();
+            }
+        });
+
+        it('enforces strict terminal focus matching across base, workspace, and agent terminals', async () => {
+            const cp = require('child_process');
+            const origExecFile = cp.execFile;
+            const origShowError = mockVscode.window.showErrorMessage;
+            const origShowInfo = mockVscode.window.showInformationMessage;
+            (mockVscode.window as any).showErrorMessage = async () => undefined;
+            (mockVscode.window as any).showInformationMessage = async () => undefined;
+
+            try {
+                // 1. Herdr (vscode) with snapshot lacking focus IDs or snapshot === null does NOT suppress unreadDone / unreadError
+                let snapshotA: any = {
+                    agents: [
+                        { pane_id: 'w1:p1', name: 'claude', agent_status: 'working', workspace_id: 'w1' },
+                        { pane_id: 'w1:p2', name: 'codex', agent_status: 'working', workspace_id: 'w1' }
+                    ]
+                };
+                const clientA: any = {
+                    on: () => {},
+                    off: () => {},
+                    isConnected: true,
+                    getSnapshot: async () => snapshotA
+                };
+                const hudA = new AgentHUD(clientA as unknown as HerdrSocketClient, () => 'vscode');
+                const restoreBaseVscode = setMockActiveTerminal({ name: 'Herdr (vscode)', exitStatus: undefined });
+                try {
+                    expect((hudA as any).isAgentActivelyFocused(
+                        { id: 'w1:p1', name: 'claude', workspaceId: 'w1' },
+                        'vscode',
+                        null
+                    )).to.be.false;
+
+                    await hudA.refresh();
+                    snapshotA = {
+                        agents: [
+                            { pane_id: 'w1:p1', name: 'claude', agent_status: 'done', workspace_id: 'w1' },
+                            { pane_id: 'w1:p2', name: 'codex', agent_status: 'error', workspace_id: 'w1' }
+                        ]
+                    };
+                    await hudA.refresh();
+                    expect(hudA.getAttentionSummary().unreadDoneCount).to.equal(1);
+                    expect(hudA.getAttentionSummary().errorCount).to.equal(1);
+                } finally {
+                    restoreBaseVscode();
+                    hudA.dispose();
+                }
+
+                // 2. Unparenthesized 'Herdr' does NOT match non-default session 'work'
+                let snapshotWork: any = {
+                    focused_workspace_id: 'w1',
+                    focused_pane_id: 'w1:p1',
+                    agents: [{ pane_id: 'w1:p1', name: 'claude', agent_status: 'working', workspace_id: 'w1' }]
+                };
+                const clientWork: any = {
+                    on: () => {},
+                    off: () => {},
+                    isConnected: true,
+                    getSnapshot: async () => snapshotWork
+                };
+                const hudWork = new AgentHUD(clientWork as unknown as HerdrSocketClient, () => 'work');
+                const restoreUnparen = setMockActiveTerminal({ name: 'Herdr', exitStatus: undefined });
+                try {
+                    await hudWork.refresh();
+                    snapshotWork = {
+                        focused_workspace_id: 'w1',
+                        focused_pane_id: 'w1:p1',
+                        agents: [{ pane_id: 'w1:p1', name: 'claude', agent_status: 'done', workspace_id: 'w1' }]
+                    };
+                    await hudWork.refresh();
+                    expect(hudWork.getAttentionSummary().unreadDoneCount).to.equal(1);
+                } finally {
+                    restoreUnparen();
+                    hudWork.dispose();
+                }
+
+                // 3. 'Herdr Agent (vscode): claude-2' does NOT suppress agent 'claude' (p1),
+                //    while 'Herdr Agent (vscode): claude [repo-a]' matches 'claude' (p1)
+                let snapshotAgent: any = {
+                    agents: [
+                        { pane_id: 'p1', name: 'claude', agent_status: 'working', workspace_id: 'w1' },
+                        { pane_id: 'p2', name: 'claude-2', agent_status: 'working', workspace_id: 'w1' }
+                    ]
+                };
+                const clientAgent: any = {
+                    on: () => {},
+                    off: () => {},
+                    isConnected: true,
+                    getSnapshot: async () => snapshotAgent
+                };
+                const hudAgent = new AgentHUD(clientAgent as unknown as HerdrSocketClient, () => 'vscode');
+                const restoreClaude2 = setMockActiveTerminal({ name: 'Herdr Agent (vscode): claude-2', exitStatus: undefined });
+                try {
+                    expect((hudAgent as any).isAgentActivelyFocused(
+                        { id: 'p1', name: 'claude', workspaceId: 'w1' },
+                        'vscode',
+                        snapshotAgent
+                    )).to.be.false;
+                    await hudAgent.refresh();
+                    snapshotAgent = {
+                        agents: [
+                            { pane_id: 'p1', name: 'claude', agent_status: 'done', workspace_id: 'w1' },
+                            { pane_id: 'p2', name: 'claude-2', agent_status: 'done', workspace_id: 'w1' }
+                        ]
+                    };
+                    await hudAgent.refresh();
+                    expect(hudAgent.getUnacknowledgedAgents().map(a => a.id)).to.deep.equal(['p1']);
+                } finally {
+                    restoreClaude2();
+                }
+                const restoreClaudeWs = setMockActiveTerminal({ name: 'Herdr Agent (vscode): claude [repo-a]', exitStatus: undefined });
+                try {
+                    expect((hudAgent as any).isAgentActivelyFocused(
+                        { id: 'p1', name: 'claude', workspaceId: 'w1' },
+                        'vscode',
+                        snapshotAgent
+                    )).to.be.true;
+                } finally {
+                    restoreClaudeWs();
+                    hudAgent.dispose();
+                }
+
+                // 4. 'Herdr Workspace (vscode): repo-a' matches workspace 'repo-a' in CLI fallback without suppressing 'repo-b',
+                //    while 'Herdr (vscode)' in CLI fallback (snapshot === null) does NOT suppress either
+                let cliAgents: any[] = [
+                    { pane_id: 'w1:p1', name: 'worker-a', status: 'working', workspace_id: 'w1' },
+                    { pane_id: 'w2:p1', name: 'worker-b', status: 'working', workspace_id: 'w2' }
+                ];
+                (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                    const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                    if (args.includes('workspace') && args.includes('list')) {
+                        callback?.(null, JSON.stringify({
+                            workspaces: [
+                                { workspace_id: 'w1', label: 'repo-a' },
+                                { workspace_id: 'w2', label: 'repo-b' }
+                            ]
+                        }), '');
+                        return {} as any;
+                    }
+                    if (args.includes('agent') && args.includes('list')) {
+                        callback?.(null, JSON.stringify({ agents: cliAgents }), '');
+                        return {} as any;
+                    }
+                    callback?.(null, JSON.stringify({ panes: [] }), '');
+                    return {} as any;
+                };
+                const disconnectedClient: any = {
+                    on: () => {},
+                    off: () => {},
+                    isConnected: false,
+                    getSnapshot: async () => null
+                };
+                const hudWs = new AgentHUD(disconnectedClient as unknown as HerdrSocketClient, () => 'vscode');
+                const restoreWsTerm = setMockActiveTerminal({ name: 'Herdr Workspace (vscode): repo-a', exitStatus: undefined });
+                try {
+                    await hudWs.refresh();
+                    cliAgents = [
+                        { pane_id: 'w1:p1', name: 'worker-a', status: 'done', workspace_id: 'w1' },
+                        { pane_id: 'w2:p1', name: 'worker-b', status: 'done', workspace_id: 'w2' }
+                    ];
+                    await hudWs.refresh();
+                    expect(hudWs.getUnacknowledgedAgents().map(a => a.id)).to.deep.equal(['w2:p1']);
+                } finally {
+                    restoreWsTerm();
+                    hudWs.dispose();
+                }
+
+                // 5. 'Herdr (vscode)' in CLI fallback (snapshot === null) does NOT suppress unreadDone or unreadError
+                cliAgents = [
+                    { pane_id: 'w1:p1', name: 'worker-a', status: 'working', workspace_id: 'w1' },
+                    { pane_id: 'w2:p1', name: 'worker-b', status: 'working', workspace_id: 'w2' }
+                ];
+                const hudBaseCli = new AgentHUD(disconnectedClient as unknown as HerdrSocketClient, () => 'vscode');
+                const restoreBaseCli = setMockActiveTerminal({ name: 'Herdr (vscode)', exitStatus: undefined });
+                try {
+                    await hudBaseCli.refresh();
+                    cliAgents = [
+                        { pane_id: 'w1:p1', name: 'worker-a', status: 'done', workspace_id: 'w1' },
+                        { pane_id: 'w2:p1', name: 'worker-b', status: 'error', workspace_id: 'w2' }
+                    ];
+                    await hudBaseCli.refresh();
+                    expect(hudBaseCli.getAttentionSummary().unreadDoneCount).to.equal(1);
+                    expect(hudBaseCli.getAttentionSummary().errorCount).to.equal(1);
+                } finally {
+                    restoreBaseCli();
+                    hudBaseCli.dispose();
+                }
+            } finally {
+                cp.execFile = origExecFile;
+                mockVscode.window.showErrorMessage = origShowError;
+                mockVscode.window.showInformationMessage = origShowInfo;
+            }
+        });
+
+        it('clears pendingAcknowledgedErrors on working recovery and fires onDidChangeAttentionState when urgent composition changes at equal urgentCount', async () => {
+            const { EventEmitter } = require('events');
+            const errorsShown: string[] = [];
+            const origShowError = mockVscode.window.showErrorMessage;
+            const origShowWarn = mockVscode.window.showWarningMessage;
+            let nextErrorAction: string | undefined = 'Acknowledge';
+            (mockVscode.window as any).showErrorMessage = async (msg: string) => {
+                errorsShown.push(msg);
+                return nextErrorAction;
+            };
+            (mockVscode.window as any).showWarningMessage = async () => undefined;
+
+            let currentAgents: any[] = [
+                { pane_id: 'w1:p1', name: 'claude', agent_status: 'working', workspace_id: 'w1' }
+            ];
+            const client: any = new EventEmitter();
+            client.isConnected = true;
+            client.getSnapshot = async () => ({ agents: currentAgents });
+
+            const hud = new AgentHUD(client as unknown as HerdrSocketClient, () => 'default');
+            let attentionStateChanges = 0;
+            let urgentEvents: number[] = [];
+            hud.onDidChangeAttentionState(() => attentionStateChanges++);
+            hud.onDidChangeUrgentCount(c => urgentEvents.push(c));
+
+            try {
+                await hud.refresh();
+
+                // 1. Socket error acknowledged before snapshot refresh, then fast recovery to working -> re-error within 2s must NOT auto-ack
+                client.emit('event', {
+                    event: 'agent.error',
+                    pane_id: 'w1:p1',
+                    name: 'claude',
+                    agent_status: 'error',
+                    workspace_id: 'w1'
+                });
+                await new Promise(r => setTimeout(r, 5));
+                expect(errorsShown).to.have.lengthOf(1);
+
+                // Recovery snapshot arrives (working) before 2s expires -> clears pendingAcknowledgedErrors
+                nextErrorAction = undefined;
+                currentAgents = [{ pane_id: 'w1:p1', name: 'claude', agent_status: 'working', workspace_id: 'w1' }];
+                await hud.refresh();
+
+                // Immediate re-error within 2s -> should raise error notification & count as urgent
+                currentAgents = [{ pane_id: 'w1:p1', name: 'claude', agent_status: 'error', workspace_id: 'w1' }];
+                await hud.refresh();
+                await new Promise(r => setTimeout(r, 40));
+                expect(errorsShown).to.have.lengthOf(2);
+                expect(hud.getAttentionSummary().errorCount).to.equal(1);
+
+                // 2. Urgent composition changes from 1 error -> 1 blocked (urgentCount stays 1) -> fires onDidChangeAttentionState
+                const prevAttentionChanges = attentionStateChanges;
+                const prevUrgentEventCount = urgentEvents.length;
+                currentAgents = [{ pane_id: 'w1:p1', name: 'claude', agent_status: 'blocked', workspace_id: 'w1' }];
+                await hud.refresh();
+
+                expect(hud.getUrgentCount()).to.equal(1);
+                expect(hud.getAttentionSummary().blockedCount).to.equal(1);
+                expect(hud.getAttentionSummary().errorCount).to.equal(0);
+                expect(urgentEvents.length).to.equal(prevUrgentEventCount);
+                expect(attentionStateChanges).to.be.greaterThan(prevAttentionChanges);
+            } finally {
+                mockVscode.window.showErrorMessage = origShowError;
+                mockVscode.window.showWarningMessage = origShowWarn;
                 hud.dispose();
             }
         });
