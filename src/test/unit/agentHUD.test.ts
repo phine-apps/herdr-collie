@@ -69,6 +69,17 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
             expect(r2.statusType).to.equal('idle');
             expect(r2.statusIcon).to.equal('🟡');
         });
+
+        it('classifies error/failed/crashed states', () => {
+            for (const raw of ['error', 'failed', 'failure', 'crashed']) {
+                const res = classifyAgentStatus(raw);
+                expect(res.statusType).to.equal('error');
+                expect(res.statusIcon).to.equal('❌');
+                expect(res.isError).to.be.true;
+                expect(res.isWorking).to.be.false;
+                expect(res.isBlocked).to.be.false;
+            }
+        });
     });
 
     describe('escapeMarkdownTableCell', () => {

@@ -19,22 +19,31 @@ export interface ParsedWorkspace {
     session?: string;
 }
 
-export type AgentStatusType = 'working' | 'blocked' | 'idle' | 'done' | 'unknown';
+export type AgentStatusType = 'working' | 'blocked' | 'error' | 'idle' | 'done' | 'unknown';
+export type BlockedKind = 'permission' | 'question' | 'auth';
+export type AgentStatusIcon = '🟢' | '🟡' | '🔴' | '❌' | '⚪';
 
 export interface ParsedAgent {
     id: string;
     name: string;
     status: string;
     statusType: AgentStatusType;
-    statusIcon: '🟢' | '🟡' | '🔴' | '⚪';
+    statusIcon: AgentStatusIcon;
     isWorking: boolean;
     isBlocked: boolean;
+    isError?: boolean;
+    blockedKind?: BlockedKind;
+    progress?: number;
+    statusMessage?: string;
     workspaceId?: string;
     workspaceLabel?: string;
     workspaceCwd?: string;
     session?: string;
     statusChangedAt?: number;
     latestOutput?: string;
+    unacknowledged?: boolean;
+    unacknowledgedReason?: 'done' | 'error';
+    errorAcknowledged?: boolean;
 }
 
 /**
@@ -229,15 +238,146 @@ export function parseWorkspaces(
     }
 }
 
+const VALID_BLOCKED_KINDS: ReadonlySet<string> = new Set(['permission', 'question', 'auth']);
+
+function parseBlockedKind(statusType: AgentStatusType, ...candidates: unknown[]): BlockedKind | undefined {
+    if (statusType !== 'blocked') {
+        return undefined;
+    }
+    for (const candidate of candidates) {
+        if (typeof candidate !== 'string') {
+            continue;
+        }
+        const normalized = candidate.trim().toLowerCase();
+        if (VALID_BLOCKED_KINDS.has(normalized)) {
+            return normalized as BlockedKind;
+        }
+    }
+    return undefined;
+}
+
+function parseProgress(statusType: AgentStatusType, ...candidates: unknown[]): number | undefined {
+    if (statusType !== 'working' && statusType !== 'blocked') {
+        return undefined;
+    }
+    for (const candidate of candidates) {
+        let numeric: number | undefined;
+        if (typeof candidate === 'number') {
+            numeric = candidate;
+        } else if (typeof candidate === 'string') {
+            const trimmed = candidate.trim();
+            if (trimmed !== '') {
+                numeric = Number(trimmed);
+            }
+        }
+        if (numeric !== undefined && Number.isFinite(numeric)) {
+            const clamped = Math.min(100, Math.max(0, numeric));
+            const rounded = Math.round(clamped);
+            return rounded === 0 ? 0 : rounded;
+        }
+    }
+    return undefined;
+}
+
+function parseStatusMessage(...candidates: unknown[]): string | undefined {
+    for (const candidate of candidates) {
+        if (typeof candidate !== 'string') {
+            continue;
+        }
+        const collapsed = candidate.replace(/[\r\n]+/g, ' ');
+        const cleaned = extractCleanOutputSummary(collapsed, 120);
+        if (cleaned !== undefined) {
+            return cleaned;
+        }
+    }
+    return undefined;
+}
+
+function resolveAgentIdentifiers(a: JsonRecord): { id: string; name: string; workspaceId?: string } {
+    const id = firstNonEmptyString(a.pane_id, a.id, a.name, 'Unknown');
+    const name = firstNonEmptyString(a.name, a.agent, id);
+    let workspaceId = a.workspace_id ? asString(a.workspace_id) : undefined;
+    if (!workspaceId && id.includes(':')) {
+        workspaceId = id.split(':')[0];
+    }
+    return { id, name, workspaceId };
+}
+
+function buildParsedAgentRecord(
+    a: JsonRecord,
+    matchedWs: ParsedWorkspace | undefined,
+    matchedPane?: JsonRecord
+): ParsedAgent {
+    const { id, name, workspaceId } = resolveAgentIdentifiers(a);
+    const rawStatus = firstNonEmptyString(a.agent_status, a.status, 'idle');
+    const info = classifyAgentStatus(rawStatus);
+
+    const workspaceLabel = matchedWs ? matchedWs.label : (workspaceId ? `Workspace ${workspaceId}` : undefined);
+    const directCwd = firstNonEmptyString(a.workspace_cwd, a.cwd);
+    const paneCwd = matchedPane ? firstNonEmptyString(matchedPane.foreground_cwd, matchedPane.cwd) : '';
+    const workspaceCwd = matchedWs?.cwd || (paneCwd || directCwd || undefined);
+
+    const rawOutput = a.last_output ?? a.latest_output ?? a.summary ?? a.last_line ?? a.output ??
+        (matchedPane ? (matchedPane.last_output ?? matchedPane.latest_output ?? matchedPane.summary ?? matchedPane.last_line) : undefined);
+    const latestOutput = typeof rawOutput === 'string' ? extractCleanOutputSummary(rawOutput) : undefined;
+
+    const blockedKind = parseBlockedKind(
+        info.statusType,
+        a.blocked_kind,
+        a.kind,
+        matchedPane?.blocked_kind,
+        matchedPane?.kind
+    );
+    const progress = parseProgress(
+        info.statusType,
+        a.progress,
+        matchedPane?.progress
+    );
+    const statusMessage = parseStatusMessage(
+        a.status_message,
+        a.msg,
+        matchedPane?.status_message,
+        matchedPane?.msg
+    );
+
+    const parsed: ParsedAgent = {
+        id,
+        name,
+        status: info.status,
+        statusType: info.statusType,
+        statusIcon: info.statusIcon,
+        isWorking: info.isWorking,
+        isBlocked: info.isBlocked,
+        isError: info.isError,
+        workspaceId,
+        workspaceLabel,
+        workspaceCwd
+    };
+    if (blockedKind !== undefined) {
+        parsed.blockedKind = blockedKind;
+    }
+    if (progress !== undefined) {
+        parsed.progress = progress;
+    }
+    if (statusMessage !== undefined) {
+        parsed.statusMessage = statusMessage;
+    }
+    if (latestOutput !== undefined) {
+        parsed.latestOutput = latestOutput;
+    }
+    return parsed;
+}
+
 /**
  * Classifies raw agent status string into structured category and icon
  */
 export function classifyAgentStatus(statusRaw: string): {
     status: string;
     statusType: AgentStatusType;
-    statusIcon: '🟢' | '🟡' | '🔴' | '⚪';
+    statusIcon: AgentStatusIcon;
     isWorking: boolean;
     isBlocked: boolean;
+    isError: boolean;
 } {
     const status = String(statusRaw || 'idle').toLowerCase();
     
@@ -247,7 +387,8 @@ export function classifyAgentStatus(statusRaw: string): {
             statusType: 'working',
             statusIcon: '🟢',
             isWorking: true,
-            isBlocked: false
+            isBlocked: false,
+            isError: false
         };
     }
     
@@ -257,7 +398,19 @@ export function classifyAgentStatus(statusRaw: string): {
             statusType: 'blocked',
             statusIcon: '🔴',
             isWorking: false,
-            isBlocked: true
+            isBlocked: true,
+            isError: false
+        };
+    }
+
+    if (status === 'error' || status === 'failed' || status === 'failure' || status === 'crashed') {
+        return {
+            status,
+            statusType: 'error',
+            statusIcon: '❌',
+            isWorking: false,
+            isBlocked: false,
+            isError: true
         };
     }
 
@@ -267,7 +420,8 @@ export function classifyAgentStatus(statusRaw: string): {
             statusType: 'done',
             statusIcon: '⚪',
             isWorking: false,
-            isBlocked: false
+            isBlocked: false,
+            isError: false
         };
     }
 
@@ -276,7 +430,8 @@ export function classifyAgentStatus(statusRaw: string): {
         statusType: 'idle',
         statusIcon: '🟡',
         isWorking: false,
-        isBlocked: false
+        isBlocked: false,
+        isError: false
     };
 }
 
@@ -293,39 +448,9 @@ export function parseAgents(
         const rawAgents = result && Array.isArray(result.agents) ? result.agents : [];
 
         return rawAgents.filter(isRecord).map((a) => {
-            const id = firstNonEmptyString(a.pane_id, a.id, a.name, 'Unknown');
-            const name = firstNonEmptyString(a.name, a.agent, id);
-            const rawStatus = firstNonEmptyString(a.agent_status, a.status, 'idle');
-            const info = classifyAgentStatus(rawStatus);
-
-            let workspaceId = a.workspace_id ? asString(a.workspace_id) : undefined;
-            if (!workspaceId && id.includes(':')) {
-                workspaceId = id.split(':')[0];
-            }
-
+            const { workspaceId } = resolveAgentIdentifiers(a);
             const matchedWs = workspaces.find(w => w.id === workspaceId);
-            const workspaceLabel = matchedWs ? matchedWs.label : (workspaceId ? `Workspace ${workspaceId}` : undefined);
-            const directCwd = firstNonEmptyString(a.workspace_cwd, a.cwd);
-            const workspaceCwd = (matchedWs && matchedWs.cwd) ? matchedWs.cwd : (directCwd || undefined);
-            const rawOutput = a.last_output ?? a.latest_output ?? a.summary ?? a.last_line ?? a.output;
-            const latestOutput = typeof rawOutput === 'string' ? extractCleanOutputSummary(rawOutput) : undefined;
-
-            const parsed: ParsedAgent = {
-                id,
-                name,
-                status: info.status,
-                statusType: info.statusType,
-                statusIcon: info.statusIcon,
-                isWorking: info.isWorking,
-                isBlocked: info.isBlocked,
-                workspaceId,
-                workspaceLabel,
-                workspaceCwd
-            };
-            if (latestOutput !== undefined) {
-                parsed.latestOutput = latestOutput;
-            }
-            return parsed;
+            return buildParsedAgentRecord(a, matchedWs);
         });
     } catch {
         return [];
@@ -487,42 +612,10 @@ export function parseSnapshotAgents(
     }
 
     return rawAgents.map(a => {
-        const id = firstNonEmptyString(a.pane_id, a.id, a.name, 'Unknown');
-        const name = firstNonEmptyString(a.name, a.agent, id);
-        const rawStatus = firstNonEmptyString(a.agent_status, a.status, 'idle');
-        const info = classifyAgentStatus(rawStatus);
-
-        let workspaceId = a.workspace_id ? asString(a.workspace_id) : undefined;
-        if (!workspaceId && id.includes(':')) {
-            workspaceId = id.split(':')[0];
-        }
-
+        const { id, workspaceId } = resolveAgentIdentifiers(a);
         const matchedWs = wsList.find(w => w.id === workspaceId);
         const matchedPane = panes.find(p => p.pane_id === id);
-        const paneCwd = matchedPane ? firstNonEmptyString(matchedPane.foreground_cwd, matchedPane.cwd) : '';
-
-        const workspaceLabel = matchedWs ? matchedWs.label : (workspaceId ? `Workspace ${workspaceId}` : undefined);
-        const workspaceCwd = matchedWs?.cwd || (paneCwd || undefined);
-        const rawOutput = a.last_output ?? a.latest_output ?? a.summary ?? a.last_line ?? a.output ??
-            (matchedPane ? (matchedPane.last_output ?? matchedPane.latest_output ?? matchedPane.summary ?? matchedPane.last_line) : undefined);
-        const latestOutput = typeof rawOutput === 'string' ? extractCleanOutputSummary(rawOutput) : undefined;
-
-        const parsed: ParsedAgent = {
-            id,
-            name,
-            status: info.status,
-            statusType: info.statusType,
-            statusIcon: info.statusIcon,
-            isWorking: info.isWorking,
-            isBlocked: info.isBlocked,
-            workspaceId,
-            workspaceLabel,
-            workspaceCwd
-        };
-        if (latestOutput !== undefined) {
-            parsed.latestOutput = latestOutput;
-        }
-        return parsed;
+        return buildParsedAgentRecord(a, matchedWs, matchedPane);
     });
 }
 
