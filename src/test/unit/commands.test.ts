@@ -80,7 +80,13 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
         getAgentItems: () => [],
         sessionProvider: {} as any,
         agentProvider: {} as any,
-        agentHUD: {} as any,
+        agentHUD: {
+            acknowledgeAgent: () => false,
+            acknowledgeWorkspace: () => false,
+            acknowledgeAllAgents: () => false,
+            jumpToNextAttention: async () => undefined,
+            getUnacknowledgedAgents: () => []
+        } as any,
         reviewController: {} as any,
         reviewChangesProvider: {} as any,
         terminalShellMonitor: {} as any,
@@ -516,5 +522,185 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
         await registeredHandlers.get('herdr-collie.createWorkspace')!();
         await registeredHandlers.get('herdr-collie.renameWorkspace')!({ rawId: 'ws1', label: 'Valid' });
         expect(execCalls).to.be.empty;
+    });
+
+    it('herdr-collie.jumpToNextAttention respects Workspace Trust, attaches to next agent, or shows message when empty', async () => {
+        const fakeContext = { subscriptions: [] } as any;
+        const attachedCalls: any[] = [];
+        let jumpResult: any = undefined;
+        let jumpCalls = 0;
+
+        registerSessionCommands(fakeContext, createMockCommandContext({
+            getActiveSidebarSession: () => 'work-sess',
+            openOrAttachTerminal: async (...args: any[]) => {
+                attachedCalls.push(args);
+            },
+            agentHUD: {
+                acknowledgeAgent: () => false,
+                acknowledgeWorkspace: () => false,
+                acknowledgeAllAgents: () => false,
+                getUnacknowledgedAgents: () => [],
+                jumpToNextAttention: async () => {
+                    jumpCalls++;
+                    return jumpResult;
+                }
+            } as any
+        }));
+
+        const handler = registeredHandlers.get('herdr-collie.jumpToNextAttention')!;
+        expect(handler).to.be.a('function');
+
+        // 1. Respects Restricted Mode
+        mockVscode.workspace.isTrusted = false;
+        mockState.workspaceTrustRequestResponse = false;
+        await handler();
+        expect(mockState.requestWorkspaceTrustCalls).to.have.lengthOf(1);
+        expect(jumpCalls).to.equal(0);
+
+        // 2. Empty queue shows informational message
+        mockVscode.workspace.isTrusted = true;
+        jumpResult = undefined;
+        await handler();
+        expect(jumpCalls).to.equal(1);
+        expect(mockState.lastInformationMessage?.message).to.equal('No agents currently need attention.');
+        expect(attachedCalls).to.be.empty;
+
+        // 3. Returns agent -> calls openOrAttachTerminal
+        jumpResult = {
+            agent: {
+                id: 'pane-9',
+                name: 'Worker-Nine',
+                status: 'blocked',
+                statusType: 'blocked',
+                statusIcon: '🔴',
+                isWorking: false,
+                isBlocked: true,
+                workspaceId: 'ws-9',
+                workspaceLabel: 'auth'
+            },
+            reason: 'blocked',
+            index: 0,
+            total: 1
+        };
+        await handler();
+        expect(attachedCalls).to.have.lengthOf(1);
+        expect(attachedCalls[0]).to.deep.equal([
+            'pane-9',
+            true,
+            'Worker-Nine [auth]',
+            'work-sess',
+            'ws-9'
+        ]);
+    });
+
+    it('herdr-collie.acknowledgeAgent acknowledges from TreeItem or QuickPick and refreshes providers, and acknowledgeAllAgents clears all', async () => {
+        const fakeContext = { subscriptions: [] } as any;
+        const ackedAgents: string[] = [];
+        let ackAllCount = 0;
+        const refreshCalls: any[] = [];
+
+        registerSessionCommands(fakeContext, createMockCommandContext({
+            refreshAllProviders: (opts) => { refreshCalls.push(opts); },
+            agentHUD: {
+                acknowledgeAgent: (id: string) => { ackedAgents.push(id); return true; },
+                acknowledgeWorkspace: () => false,
+                acknowledgeAllAgents: () => { ackAllCount++; return true; },
+                jumpToNextAttention: async () => undefined,
+                getUnacknowledgedAgents: () => [
+                    {
+                        id: 'agent-qp-1',
+                        name: 'QP Agent',
+                        status: 'done',
+                        statusType: 'done',
+                        statusIcon: '⚪',
+                        isWorking: false,
+                        isBlocked: false,
+                        unacknowledged: true,
+                        unacknowledgedReason: 'done',
+                        workspaceLabel: 'api'
+                    } as any
+                ]
+            } as any
+        }));
+
+        const ackHandler = registeredHandlers.get('herdr-collie.acknowledgeAgent')!;
+        const ackAllHandler = registeredHandlers.get('herdr-collie.acknowledgeAllAgents')!;
+        expect(ackHandler).to.be.a('function');
+        expect(ackAllHandler).to.be.a('function');
+
+        // 1. From TreeItem
+        await ackHandler({ rawId: 'agent-tree-1' });
+        expect(ackedAgents).to.deep.equal(['agent-tree-1']);
+        expect(refreshCalls).to.have.lengthOf(1);
+
+        // 2. From Command Palette (QuickPick)
+        await ackHandler();
+        expect(ackedAgents).to.deep.equal(['agent-tree-1', 'agent-qp-1']);
+        expect(refreshCalls).to.have.lengthOf(2);
+
+        // 3. acknowledgeAllAgents
+        await ackAllHandler();
+        expect(ackAllCount).to.equal(1);
+        expect(refreshCalls).to.have.lengthOf(3);
+    });
+
+    it('herdr-collie.peekAgentOutput and attachWorkspace auto-ack target agent/workspace in active session', async () => {
+        const fakeContext = { subscriptions: [] } as any;
+        const ackedAgents: string[] = [];
+        const ackedWorkspaces: string[] = [];
+        const refreshCalls: any[] = [];
+        const outputLines: string[] = [];
+
+        const origCreateOutputChannel = (mockVscode.window as any).createOutputChannel;
+        (mockVscode.window as any).createOutputChannel = () => ({
+            clear: () => {},
+            appendLine: (line: string) => { outputLines.push(line); },
+            show: () => {},
+            dispose: () => {}
+        });
+
+        (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
+            const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+            callback?.(null, 'recent output line', '');
+            return {} as any;
+        };
+
+        try {
+            registerSessionCommands(fakeContext, createMockCommandContext({
+                getActiveSidebarSession: () => 'vscode',
+                refreshAllProviders: (opts) => { refreshCalls.push(opts); },
+                agentHUD: {
+                    acknowledgeAgent: (id: string) => { ackedAgents.push(id); return true; },
+                    acknowledgeWorkspace: (id: string) => { ackedWorkspaces.push(id); return true; },
+                    acknowledgeAllAgents: () => false,
+                    jumpToNextAttention: async () => undefined,
+                    getUnacknowledgedAgents: () => []
+                } as any
+            }));
+
+            // peekAgentOutput auto-acks targetAgent
+            await registeredHandlers.get('herdr-collie.peekAgentOutput')!({ rawId: 'pane-peek-1' });
+            expect(outputLines.some(l => l.includes('recent output line'))).to.be.true;
+            expect(ackedAgents).to.deep.equal(['pane-peek-1']);
+            expect(refreshCalls).to.have.lengthOf(1);
+
+            // attachWorkspace auto-acks agent when isAgent === true
+            await registeredHandlers.get('herdr-collie.attachWorkspace')!('pane-attach-1', true, 'Worker', 'vscode', 'ws-1');
+            expect(ackedAgents).to.deep.equal(['pane-peek-1', 'pane-attach-1']);
+
+            // attachWorkspace auto-acks workspace when isAgent === false
+            await registeredHandlers.get('herdr-collie.attachWorkspace')!('ws-2', false, 'WS 2', 'vscode', 'ws-2');
+            expect(ackedWorkspaces).to.deep.equal(['ws-2']);
+
+            // attachWorkspace does NOT auto-ack when session differs from active sidebar session
+            await registeredHandlers.get('herdr-collie.attachWorkspace')!('pane-other', true, 'Other', 'other-session', 'ws-3');
+            expect(ackedAgents).to.deep.equal(['pane-peek-1', 'pane-attach-1']);
+        } finally {
+            if (origCreateOutputChannel !== undefined) {
+                (mockVscode.window as any).createOutputChannel = origCreateOutputChannel;
+            } else {
+                delete (mockVscode.window as any).createOutputChannel;
+            }
+        }
     });
 });

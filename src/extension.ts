@@ -189,7 +189,7 @@ export function activate(context: vscode.ExtensionContext) {
     // Feature 3: GUI Sidebar Manager (Socket-driven) & Agent/Workspace HUD
     const sessionProvider = new HerdrSessionProvider(getActiveSidebarSession, fetchActiveSessions);
     const agentHUD = new AgentHUD(socketClient, getActiveSidebarSession);
-    const workspaceProvider = new HerdrWorkspaceProvider('workspaces', socketClient, getActiveSidebarSession, context.extensionUri);
+    const workspaceProvider = new HerdrWorkspaceProvider('workspaces', socketClient, getActiveSidebarSession, context.extensionUri, (agents) => agentHUD.enrichAgentsWithStateMetadata(agents));
     const agentProvider = new HerdrWorkspaceProvider('agents', socketClient, getActiveSidebarSession, context.extensionUri, (agents) => agentHUD.enrichAgentsWithStateMetadata(agents));
     const workspaceHUD = new WorkspaceHUD(socketClient, getActiveSidebarSession, getWorktreesForCwds);
     const workspaceDragAndDropController = new WorkspaceDragAndDropController(
@@ -243,19 +243,29 @@ export function activate(context: vscode.ExtensionContext) {
         treeDataProvider: agentProvider
     });
 
-    const updateAgentBadge = (count: number) => {
+    const updateAgentBadge = () => {
+        const count = agentHUD.getUrgentCount();
         if (count > 0) {
+            const summary = agentHUD.getAttentionSummary();
+            let tooltip: string;
+            if (summary.blockedCount > 0 && summary.errorCount > 0) {
+                tooltip = l10n.t('{0} blocked, {1} errored agents need attention', summary.blockedCount, summary.errorCount);
+            } else if (summary.errorCount > 0) {
+                tooltip = l10n.t('{0} agents encountered errors', summary.errorCount);
+            } else {
+                tooltip = l10n.t('{0} agents waiting for confirmation', count);
+            }
             agentTreeView.badge = {
                 value: count,
-                tooltip: l10n.t('{0} agents waiting for confirmation', count)
+                tooltip
             };
         } else {
             agentTreeView.badge = undefined;
         }
     };
 
-    updateAgentBadge(agentHUD.getBlockedCount());
-    context.subscriptions.push(agentHUD.onDidChangeBlockedCount(updateAgentBadge));
+    updateAgentBadge();
+    context.subscriptions.push(agentHUD.onDidChangeUrgentCount(() => updateAgentBadge()));
 
     // When user opens any Herdr sidebar view in a trusted workspace, connect socket if a session socket exists
     const connectIfVisibleAndTrusted = (visible: boolean) => {
@@ -456,6 +466,13 @@ export function activate(context: vscode.ExtensionContext) {
             refreshAllProviders({ includeHUDs, includeSessions, snapshotMaxAgeMs });
         }, delayMs);
     };
+
+    context.subscriptions.push(
+        agentHUD.onDidChangeAttentionState(() => {
+            updateAgentBadge();
+            scheduleRefreshAllProviders(30, { includeHUDs: false, includeSessions: false });
+        })
+    );
 
     let conflictRadar: WorktreeConflictRadar | undefined;
 
@@ -802,6 +819,9 @@ export function activate(context: vscode.ExtensionContext) {
             agentName: typeof matchedAgent?.label === 'string' ? matchedAgent.label : undefined
         };
         reviewChangesProvider.setReviewTarget(target);
+        if (target.agentId) {
+            agentHUD.acknowledgeAgent(target.agentId);
+        }
         updateTreeViewDescriptions();
         await vscode.commands.executeCommand('herdr-collie.reviewChanges.focus').then(undefined, () => {});
         vscode.window.setStatusBarMessage(
@@ -857,7 +877,16 @@ export function activate(context: vscode.ExtensionContext) {
         getSocketClient: () => socketClient,
         refreshAllProviders,
         updateTreeViewDescriptions,
-        openOrAttachTerminal: terminalBridge.openOrAttachTerminal,
+        openOrAttachTerminal: async (target, isAgent, displayLabel, targetSession, targetWorkspaceId, targetTabId) => {
+            await terminalBridge.openOrAttachTerminal(target, isAgent, displayLabel, targetSession, targetWorkspaceId, targetTabId);
+            if (targetSession === getActiveSidebarSession()) {
+                if (isAgent && target) {
+                    agentHUD.acknowledgeAgent(target);
+                } else if (!isAgent && (targetWorkspaceId || target)) {
+                    agentHUD.acknowledgeWorkspace(targetWorkspaceId || target);
+                }
+            }
+        },
         sendToHerdr,
         switchToSession,
         performDeleteSession,
