@@ -563,4 +563,73 @@ describe('Agent Attention HUD & Real-time Socket Integration Tests (H-01 ~ H-05,
         hud.dispose();
         client.dispose();
     });
+
+    it('tracks working -> done and working -> error transitions end-to-end across StatusBar, jumpToNextAttention, and acknowledgeAgent', async () => {
+        const errorsShown: Array<{ message: string; items: string[] }> = [];
+        const origShowError = mockVscode.window.showErrorMessage;
+        (mockVscode.window as any).showErrorMessage = async (msg: string, ...items: string[]) => {
+            errorsShown.push({ message: msg, items });
+            return undefined;
+        };
+
+        const client = createClient(tempSockPath);
+        client.connect();
+
+        const hud = createHud(client, () => 'test-session');
+        try {
+            await new Promise((resolve) => setTimeout(resolve, 120));
+
+            // Initial snapshot has agent-1 running, agent-2 idle -> set agent-2 running too
+            currentMockAgents = [
+                { id: 'agent-1', name: 'Claude-Worker', status: 'running', workspace_id: 'ws-1' },
+                { id: 'agent-2', name: 'Agy-Worker', status: 'running', workspace_id: 'ws-1' }
+            ];
+            await hud.refresh();
+            expect(hud.getUrgentCount()).to.equal(0);
+
+            // Transition agent-1 working -> error, agent-2 working -> done
+            currentMockAgents = [
+                { id: 'agent-1', name: 'Claude-Worker', status: 'error', status_message: 'Tests failed', workspace_id: 'ws-1' },
+                { id: 'agent-2', name: 'Agy-Worker', status: 'done', workspace_id: 'ws-1' }
+            ];
+            await hud.refresh();
+            await new Promise((resolve) => setTimeout(resolve, 80));
+
+            const statusBarItem = mockState.statusBarItems[0];
+            expect(statusBarItem.text).to.equal('$(error) 1 Error • $(pass-filled) 1 Done');
+            expect(statusBarItem.backgroundColor?.id).to.equal('statusBarItem.errorBackground');
+            expect(hud.getUrgentCount()).to.equal(1);
+            expect(hud.getAttentionSummary()).to.deep.equal({
+                blockedCount: 0,
+                errorCount: 1,
+                urgentCount: 1,
+                unreadDoneCount: 1,
+                totalAttentionCount: 2
+            });
+            expect(errorsShown).to.have.lengthOf(1);
+            expect(errorsShown[0].message).to.include('Tests failed');
+
+            // jumpToNextAttention picks Tier 1 error first, then Tier 2 unreadDone
+            const jump1 = await hud.jumpToNextAttention();
+            expect(jump1?.agent.id).to.equal('agent-1');
+            expect(jump1?.reason).to.equal('error');
+
+            expect(hud.acknowledgeAgent('agent-1')).to.be.true;
+            expect(hud.getUrgentCount()).to.equal(0);
+            expect(statusBarItem.text).to.equal('$(pass-filled) 1 Done');
+            expect(statusBarItem.backgroundColor).to.be.undefined;
+
+            const jump2 = await hud.jumpToNextAttention();
+            expect(jump2?.agent.id).to.equal('agent-2');
+            expect(jump2?.reason).to.equal('unreadDone');
+
+            expect(hud.acknowledgeAgent('agent-2')).to.be.true;
+            expect(hud.getAttentionSummary().totalAttentionCount).to.equal(0);
+            expect(statusBarItem.text).to.include('2 Idle');
+        } finally {
+            mockVscode.window.showErrorMessage = origShowError;
+            hud.dispose();
+            client.dispose();
+        }
+    });
 });
