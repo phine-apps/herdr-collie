@@ -633,15 +633,22 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
         expect(ackedAgents).to.deep.equal(['agent-tree-1']);
         expect(refreshCalls).to.have.lengthOf(1);
 
+        // 1b. From primitive string, { targetId }, and non-object primitive (must not throw)
+        await ackHandler('agent-str-1');
+        await ackHandler({ targetId: 'agent-obj-1' });
+        await ackHandler(42 as any);
+        expect(ackedAgents).to.deep.equal(['agent-tree-1', 'agent-str-1', 'agent-obj-1', 'agent-qp-1']);
+        expect(refreshCalls).to.have.lengthOf(4);
+
         // 2. From Command Palette (QuickPick)
         await ackHandler();
-        expect(ackedAgents).to.deep.equal(['agent-tree-1', 'agent-qp-1']);
-        expect(refreshCalls).to.have.lengthOf(2);
+        expect(ackedAgents).to.deep.equal(['agent-tree-1', 'agent-str-1', 'agent-obj-1', 'agent-qp-1', 'agent-qp-1']);
+        expect(refreshCalls).to.have.lengthOf(5);
 
         // 3. acknowledgeAllAgents
         await ackAllHandler();
         expect(ackAllCount).to.equal(1);
-        expect(refreshCalls).to.have.lengthOf(3);
+        expect(refreshCalls).to.have.lengthOf(6);
     });
 
     it('herdr-collie.peekAgentOutput and attachWorkspace auto-ack target agent/workspace in active session', async () => {
@@ -678,15 +685,17 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
                 } as any
             }));
 
-            // peekAgentOutput auto-acks targetAgent
+            // peekAgentOutput auto-acks targetAgent (object and primitive string / non-object safe guard)
             await registeredHandlers.get('herdr-collie.peekAgentOutput')!({ rawId: 'pane-peek-1' });
+            await registeredHandlers.get('herdr-collie.peekAgentOutput')!('pane-peek-str');
+            await registeredHandlers.get('herdr-collie.peekAgentOutput')!(123 as any);
             expect(outputLines.some(l => l.includes('recent output line'))).to.be.true;
-            expect(ackedAgents).to.deep.equal(['pane-peek-1']);
-            expect(refreshCalls).to.have.lengthOf(1);
+            expect(ackedAgents).to.deep.equal(['pane-peek-1', 'pane-peek-str']);
+            expect(refreshCalls).to.have.lengthOf(2);
 
             // attachWorkspace auto-acks agent when isAgent === true
             await registeredHandlers.get('herdr-collie.attachWorkspace')!('pane-attach-1', true, 'Worker', 'vscode', 'ws-1');
-            expect(ackedAgents).to.deep.equal(['pane-peek-1', 'pane-attach-1']);
+            expect(ackedAgents).to.deep.equal(['pane-peek-1', 'pane-peek-str', 'pane-attach-1']);
 
             // attachWorkspace auto-acks workspace when isAgent === false
             await registeredHandlers.get('herdr-collie.attachWorkspace')!('ws-2', false, 'WS 2', 'vscode', 'ws-2');
@@ -694,7 +703,7 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
 
             // attachWorkspace does NOT auto-ack when session differs from active sidebar session
             await registeredHandlers.get('herdr-collie.attachWorkspace')!('pane-other', true, 'Other', 'other-session', 'ws-3');
-            expect(ackedAgents).to.deep.equal(['pane-peek-1', 'pane-attach-1']);
+            expect(ackedAgents).to.deep.equal(['pane-peek-1', 'pane-peek-str', 'pane-attach-1']);
         } finally {
             if (origCreateOutputChannel !== undefined) {
                 (mockVscode.window as any).createOutputChannel = origCreateOutputChannel;

@@ -23,6 +23,21 @@ import { getWorktreesForCwds } from '../gitContext';
 import { fetchActiveSessions, fetchRunningSessions, TargetQuickPickItem, SessionQuickPickItem } from '../herdrBridge';
 import { CommandContext } from './types';
 
+function extractAgentTargetId(item: unknown): string | undefined {
+    if (typeof item === 'string') {
+        return item;
+    }
+    if (item && typeof item === 'object') {
+        if ('rawId' in item && typeof (item as { rawId?: unknown }).rawId === 'string') {
+            return (item as { rawId: string }).rawId;
+        }
+        if ('targetId' in item && typeof (item as { targetId?: unknown }).targetId === 'string') {
+            return (item as { targetId: string }).targetId;
+        }
+    }
+    return undefined;
+}
+
 export function registerSessionCommands(context: vscode.ExtensionContext, ctx: CommandContext): void {
     let agentOutputChannel: vscode.OutputChannel | null = null;
 
@@ -683,11 +698,11 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         });
     });
 
-    const peekAgentOutputDisposable = vscode.commands.registerCommand('herdr-collie.peekAgentOutput', async (item?: HerdrWorkspaceTreeItem | TargetQuickPickItem) => {
+    const peekAgentOutputDisposable = vscode.commands.registerCommand('herdr-collie.peekAgentOutput', async (item?: HerdrWorkspaceTreeItem | TargetQuickPickItem | string) => {
         if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
         const targetSession = ctx.getActiveSidebarSession();
         const socketClient = ctx.getSocketClient();
-        let targetAgent = (item && 'rawId' in item) ? item.rawId : (item && 'targetId' in item ? item.targetId : undefined);
+        let targetAgent = extractAgentTargetId(item);
 
         if (!targetAgent) {
             if (socketClient.isConnected) {
@@ -759,10 +774,8 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
 
     const acknowledgeAgentDisposable = vscode.commands.registerCommand(
         'herdr-collie.acknowledgeAgent',
-        async (item?: HerdrWorkspaceTreeItem | { targetId?: string }) => {
-            let targetId = (item && 'rawId' in item)
-                ? item.rawId
-                : (item && 'targetId' in item ? item.targetId : undefined);
+        async (item?: HerdrWorkspaceTreeItem | { targetId?: string } | string) => {
+            let targetId = extractAgentTargetId(item);
 
             if (!targetId) {
                 const candidates = ctx.agentHUD.getUnacknowledgedAgents();
