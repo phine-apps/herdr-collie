@@ -632,4 +632,51 @@ describe('Agent Attention HUD & Real-time Socket Integration Tests (H-01 ~ H-05,
             client.dispose();
         }
     });
+
+    it('keeps fast Acknowledge on socket agent.error sticky across automatic 30ms snapshot refresh', async () => {
+        const errorsShown: string[] = [];
+        const origShowError = mockVscode.window.showErrorMessage;
+        (mockVscode.window as any).showErrorMessage = async (msg: string) => {
+            errorsShown.push(msg);
+            return 'Acknowledge';
+        };
+
+        const client = createClient(tempSockPath);
+        client.connect();
+
+        const hud = createHud(client, () => 'test-session');
+        try {
+            await new Promise((resolve) => setTimeout(resolve, 120));
+
+            currentMockAgents = [
+                { id: 'agent-1', name: 'Claude-Worker', status: 'error', status_message: 'Crashed', workspace_id: 'ws-1' },
+                { id: 'agent-2', name: 'Agy-Worker', status: 'idle', workspace_id: 'ws-1' }
+            ];
+
+            for (const sock of activeSockets) {
+                if (!sock.destroyed) {
+                    sock.write(JSON.stringify({
+                        event: 'agent.error',
+                        pane_id: 'agent-1',
+                        name: 'Claude-Worker',
+                        agent_status: 'error',
+                        status_message: 'Crashed',
+                        workspace_id: 'ws-1'
+                    }) + '\n');
+                }
+            }
+
+            // Wait past both the immediate toast Acknowledge and the 30ms scheduleEventRefresh
+            await new Promise((resolve) => setTimeout(resolve, 150));
+
+            expect(errorsShown).to.have.lengthOf(1);
+            expect(hud.getUrgentCount()).to.equal(0);
+            expect(hud.getAttentionSummary().errorCount).to.equal(0);
+            expect(mockState.statusBarItems[0].text).to.include('2 Idle');
+        } finally {
+            mockVscode.window.showErrorMessage = origShowError;
+            hud.dispose();
+            client.dispose();
+        }
+    });
 });

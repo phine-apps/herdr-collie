@@ -170,6 +170,8 @@ export class AgentHUD implements vscode.Disposable {
     private isDisposed = false;
     private notifiedBlockedAgents: Set<string> = new Set();
     private notifiedErrorAgents: Set<string> = new Set();
+    private pendingSocketErrorAgents: Map<string, ParsedAgent> = new Map();
+    private pendingAcknowledgedErrors: Map<string, number> = new Map();
     private attentionTracker = new AttentionTracker();
     private latestSnapshot: HerdrSessionSnapshot | null = null;
     private latestRawAgents: ParsedAgent[] = [];
@@ -221,6 +223,8 @@ export class AgentHUD implements vscode.Disposable {
         this.previousAgentStates.clear();
         this.notifiedBlockedAgents.clear();
         this.notifiedErrorAgents.clear();
+        this.pendingSocketErrorAgents.clear();
+        this.pendingAcknowledgedErrors.clear();
         this.autoVerifyRetryCounts.clear();
         this.attentionTracker.reset();
         this.latestSnapshot = null;
@@ -241,7 +245,8 @@ export class AgentHUD implements vscode.Disposable {
         }
         this.eventRefreshTimer = setTimeout(() => {
             this.eventRefreshTimer = null;
-            void this.refresh({ maxAgeMs: 150 });
+            const maxAgeMs = (this.pendingSocketErrorAgents.size > 0 || this.pendingAcknowledgedErrors.size > 0) ? 0 : 150;
+            void this.refresh({ maxAgeMs });
         }, delayMs);
     }
 
@@ -339,9 +344,9 @@ export class AgentHUD implements vscode.Disposable {
 
         if (isBlockedEvent) {
             if (this.notifiedBlockedAgents.has(agentId)) return;
-            this.notifiedBlockedAgents.add(agentId);
             if (!enableNotifications) return;
 
+            this.notifiedBlockedAgents.add(agentId);
             const blockedKind = this.parseSocketBlockedKind(event);
             void this.triggerBlockedNotification({
                 id: agentId,
@@ -360,8 +365,7 @@ export class AgentHUD implements vscode.Disposable {
             return;
         }
 
-        if (this.notifiedErrorAgents.has(agentId)) return;
-        this.notifiedErrorAgents.add(agentId);
+        if (prev?.statusType === 'error' || this.notifiedErrorAgents.has(agentId)) return;
         const errorAgent: ParsedAgent = {
             id: agentId,
             name: agentName,
@@ -373,10 +377,12 @@ export class AgentHUD implements vscode.Disposable {
             isError: true,
             ...(statusMessage !== undefined ? { statusMessage } : {}),
             workspaceId,
-            statusChangedAt: prev?.statusType === 'error' ? prev.statusChangedAt : Date.now(),
+            statusChangedAt: Date.now(),
             ...(latestOutput !== undefined ? { latestOutput } : {})
         };
+        this.pendingSocketErrorAgents.set(agentId, errorAgent);
         if (enableNotifications && !this.isAgentActivelyFocused(errorAgent, this.getSessionName(), this.latestSnapshot)) {
+            this.notifiedErrorAgents.add(agentId);
             void this.triggerErrorNotification(errorAgent).catch(() => {});
         }
     }
@@ -555,12 +561,14 @@ export class AgentHUD implements vscode.Disposable {
     private processAgentStateTransitions(
         currentAgents: ParsedAgent[],
         nowMs: number = Date.now(),
-        snapshot: HerdrSessionSnapshot | null = this.latestSnapshot
+        snapshot: HerdrSessionSnapshot | null = this.latestSnapshot,
+        options?: { suppressNotifications?: boolean }
     ): void {
         const config = vscode.workspace.getConfiguration('herdr-collie');
-        const enableNotifications = config.get<boolean>('agentHUD.enableNotifications', true);
+        const enableNotifications = !options?.suppressNotifications && config.get<boolean>('agentHUD.enableNotifications', true);
         const sessionName = this.getSessionName();
         const capturedSocketClient = this.socketClient;
+        const previousIds = new Set(this.previousAgentStates.keys());
 
         for (const agent of currentAgents) {
             const prev = this.previousAgentStates.get(agent.id);
@@ -582,11 +590,27 @@ export class AgentHUD implements vscode.Disposable {
         const currentIds = new Set<string>();
         for (const agent of currentAgents) {
             currentIds.add(agent.id);
+            const wasPreviouslySeen = previousIds.has(agent.id);
             if (!agent.isBlocked) {
                 this.notifiedBlockedAgents.delete(agent.id);
             }
-            if (agent.statusType !== 'error') {
+            if (agent.statusType === 'error') {
+                this.pendingSocketErrorAgents.delete(agent.id);
+                if (this.pendingAcknowledgedErrors.has(agent.id)) {
+                    this.attentionTracker.acknowledge(agent.id, currentAgents);
+                    this.pendingAcknowledgedErrors.delete(agent.id);
+                    this.notifiedErrorAgents.add(agent.id);
+                } else if (!wasPreviouslySeen) {
+                    // Pre-existing error on initial connect or session switch: keep silent on future socket events
+                    this.notifiedErrorAgents.add(agent.id);
+                }
+            } else {
                 this.notifiedErrorAgents.delete(agent.id);
+                this.pendingSocketErrorAgents.delete(agent.id);
+                const pendingAckAt = this.pendingAcknowledgedErrors.get(agent.id);
+                if (pendingAckAt !== undefined && nowMs - pendingAckAt > 2000) {
+                    this.pendingAcknowledgedErrors.delete(agent.id);
+                }
             }
             this.previousAgentStates.set(agent.id, {
                 status: agent.status,
@@ -606,6 +630,8 @@ export class AgentHUD implements vscode.Disposable {
                 this.previousAgentStates.delete(id);
                 this.notifiedBlockedAgents.delete(id);
                 this.notifiedErrorAgents.delete(id);
+                this.pendingSocketErrorAgents.delete(id);
+                this.pendingAcknowledgedErrors.delete(id);
                 this.autoVerifyRetryCounts.delete(id);
             }
         }
@@ -615,20 +641,16 @@ export class AgentHUD implements vscode.Disposable {
         this.updateHUDText(this.latestEnrichedAgents, nowMs);
 
         for (const agent of reconcileResult.newlyBlocked) {
-            if (!this.notifiedBlockedAgents.has(agent.id)) {
+            if (!this.notifiedBlockedAgents.has(agent.id) && enableNotifications) {
                 this.notifiedBlockedAgents.add(agent.id);
-                if (enableNotifications) {
-                    void this.triggerBlockedNotification(agent).catch(() => {});
-                }
+                void this.triggerBlockedNotification(agent).catch(() => {});
             }
         }
 
         for (const agent of reconcileResult.newlyErrored) {
-            if (!this.notifiedErrorAgents.has(agent.id)) {
+            if (!this.notifiedErrorAgents.has(agent.id) && enableNotifications && !this.isAgentActivelyFocused(agent, sessionName, snapshot)) {
                 this.notifiedErrorAgents.add(agent.id);
-                if (enableNotifications && !this.isAgentActivelyFocused(agent, sessionName, snapshot)) {
-                    void this.triggerErrorNotification(agent).catch(() => {});
-                }
+                void this.triggerErrorNotification(agent).catch(() => {});
             }
         }
 
@@ -1071,7 +1093,11 @@ export class AgentHUD implements vscode.Disposable {
      * Marks a single agent's unread done/error (or active error) state as acknowledged.
      */
     public acknowledgeAgent(agentId: string): boolean {
-        const changed = this.attentionTracker.acknowledge(agentId, this.latestRawAgents);
+        let changed = this.attentionTracker.acknowledge(agentId, this.latestRawAgents);
+        if (this.pendingSocketErrorAgents.delete(agentId)) {
+            this.pendingAcknowledgedErrors.set(agentId, Date.now());
+            changed = true;
+        }
         if (changed) {
             this.refreshFromCachedState(true);
         }
@@ -1082,7 +1108,18 @@ export class AgentHUD implements vscode.Disposable {
      * Marks all unread or active-error agents in the given workspace as acknowledged.
      */
     public acknowledgeWorkspace(workspaceId: string): boolean {
-        const changed = this.attentionTracker.acknowledgeWorkspace(workspaceId, this.latestRawAgents);
+        if (!workspaceId) {
+            return false;
+        }
+        let changed = this.attentionTracker.acknowledgeWorkspace(workspaceId, this.latestRawAgents);
+        const now = Date.now();
+        for (const [id, pendingAgent] of Array.from(this.pendingSocketErrorAgents.entries())) {
+            if (pendingAgent.workspaceId === workspaceId) {
+                this.pendingSocketErrorAgents.delete(id);
+                this.pendingAcknowledgedErrors.set(id, now);
+                changed = true;
+            }
+        }
         if (changed) {
             this.refreshFromCachedState(true);
         }
@@ -1093,7 +1130,13 @@ export class AgentHUD implements vscode.Disposable {
      * Marks all unread done/error and active error states across the active session as acknowledged.
      */
     public acknowledgeAllAgents(): boolean {
-        const changed = this.attentionTracker.acknowledgeAll(this.latestRawAgents);
+        let changed = this.attentionTracker.acknowledgeAll(this.latestRawAgents);
+        const now = Date.now();
+        for (const id of Array.from(this.pendingSocketErrorAgents.keys())) {
+            this.pendingSocketErrorAgents.delete(id);
+            this.pendingAcknowledgedErrors.set(id, now);
+            changed = true;
+        }
         if (changed) {
             this.refreshFromCachedState(true);
         }
@@ -1261,12 +1304,18 @@ export class AgentHUD implements vscode.Disposable {
     public async showHUDQuickPick(): Promise<void> {
         const sessionName = this.getSessionName();
         const capturedSocketClient = this.socketClient;
-        let agents = await this.fetchAgentsWithCliFallback(0, capturedSocketClient, sessionName);
-        if (!this.isNotificationContextValid('HUD', sessionName, capturedSocketClient, false)) {
+        const seq = ++this.refreshSequence;
+        let fetchedSnapshot: HerdrSessionSnapshot | null = null;
+        let agents = await this.fetchAgentsWithCliFallback(0, capturedSocketClient, sessionName, (snap) => {
+            fetchedSnapshot = snap;
+        });
+        if (this.isDisposed || seq !== this.refreshSequence || !this.isNotificationContextValid('HUD', sessionName, capturedSocketClient, false)) {
             return;
         }
+        this.latestSnapshot = fetchedSnapshot;
 
         if (agents.length === 0) {
+            this.processAgentStateTransitions([], Date.now(), fetchedSnapshot, { suppressNotifications: true });
             const pick = await vscode.window.showQuickPick([
                 { label: `$(rocket) ` + l10n.t('Launch Agent in Git Worktree...'), action: 'worktree' },
                 { label: `$(terminal) ` + l10n.t('Launch Herdr Terminal'), action: 'terminal' },
@@ -1287,12 +1336,8 @@ export class AgentHUD implements vscode.Disposable {
         }
 
         const nowMs = Date.now();
-        const enrichedAgents = this.enrichAgentsWithStateMetadata(agents, nowMs);
-        if (this.latestRawAgents.length === 0) {
-            this.latestRawAgents = agents;
-            this.latestEnrichedAgents = enrichedAgents;
-        }
-        agents = sortAgents(enrichedAgents, 'priority');
+        this.processAgentStateTransitions(agents, nowMs, fetchedSnapshot, { suppressNotifications: true });
+        agents = sortAgents(this.latestEnrichedAgents, 'priority');
 
         interface AgentQuickPickItem extends vscode.QuickPickItem {
             agent: ParsedAgent;
@@ -1421,6 +1466,8 @@ export class AgentHUD implements vscode.Disposable {
     public dispose(): void {
         this.isDisposed = true;
         this.cleanupSocketEvents();
+        this.pendingSocketErrorAgents.clear();
+        this.pendingAcknowledgedErrors.clear();
         this.attentionTracker.reset();
         this.latestSnapshot = null;
         this.latestRawAgents = [];
