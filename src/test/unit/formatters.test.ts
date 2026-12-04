@@ -303,6 +303,129 @@ describe('formatters Unit Tests', () => {
             expect(result.description).to.equal('(orphan-1)');
             expect(result.tooltip).to.include('Workspace: Unknown');
         });
+
+        it('formats blockedKind variants and prefers statusMessage over latestOutput', () => {
+            const questionAgent: ParsedAgent = {
+                id: 'w1:p1',
+                name: 'claude',
+                status: 'blocked',
+                statusType: 'blocked',
+                statusIcon: '🔴',
+                isWorking: false,
+                isBlocked: true,
+                blockedKind: 'question',
+                statusMessage: 'Which DB adapter should I use?',
+                latestOutput: 'fallback output',
+                workspaceId: 'w1',
+                workspaceLabel: 'app'
+            };
+            const qRes = formatAgentDisplay(questionAgent);
+            expect(qRes.description).to.equal('Question • app • Which DB adapter should I use?');
+
+            const authAgent: ParsedAgent = {
+                ...questionAgent,
+                id: 'w1:p2',
+                blockedKind: 'auth',
+                statusMessage: undefined,
+                latestOutput: undefined
+            };
+            expect(formatAgentDisplay(authAgent).description).to.equal('Auth Required • app');
+
+            const permAgent: ParsedAgent = {
+                ...questionAgent,
+                id: 'w1:p3',
+                blockedKind: 'permission',
+                statusMessage: undefined,
+                latestOutput: undefined
+            };
+            expect(formatAgentDisplay(permAgent).description).to.equal('Permission Needed • app');
+        });
+
+        it('formats working progress including 0% and 65%', () => {
+            const workingAgent: ParsedAgent = {
+                id: 'w1:p1',
+                name: 'claude',
+                status: 'working',
+                statusType: 'working',
+                statusIcon: '🟢',
+                isWorking: true,
+                isBlocked: false,
+                progress: 65,
+                statusMessage: 'Running unit tests',
+                workspaceId: 'w1',
+                workspaceLabel: 'app'
+            };
+            const res65 = formatAgentDisplay(workingAgent);
+            expect(res65.description).to.equal('Working 65% • app • Running unit tests');
+
+            const res0 = formatAgentDisplay({ ...workingAgent, progress: 0, statusMessage: undefined });
+            expect(res0.description).to.equal('Working 0% • app');
+        });
+
+        it('formats unread done, unread error, active error, and acknowledged error states', () => {
+            const unreadDone: ParsedAgent = {
+                id: 'w1:p1',
+                name: 'claude',
+                status: 'done',
+                statusType: 'done',
+                statusIcon: '⚪',
+                isWorking: false,
+                isBlocked: false,
+                unacknowledged: true,
+                unacknowledgedReason: 'done',
+                workspaceId: 'w1',
+                workspaceLabel: 'app'
+            };
+            const doneRes = formatAgentDisplay(unreadDone);
+            expect(doneRes.statusIconFile).to.equal('status-blue.svg');
+            expect(doneRes.statusThemeIcon).to.deep.equal({ id: 'circle-filled', color: 'charts.blue' });
+            expect(doneRes.description).to.equal('Done (unread) • app');
+
+            const unreadErrorOnIdle: ParsedAgent = {
+                id: 'w1:p2',
+                name: 'codex',
+                status: 'idle',
+                statusType: 'idle',
+                statusIcon: '🟡',
+                isWorking: false,
+                isBlocked: false,
+                unacknowledged: true,
+                unacknowledgedReason: 'error',
+                workspaceId: 'w1',
+                workspaceLabel: 'app'
+            };
+            const unreadErrRes = formatAgentDisplay(unreadErrorOnIdle);
+            expect(unreadErrRes.statusIconFile).to.equal('status-red.svg');
+            expect(unreadErrRes.statusThemeIcon).to.deep.equal({ id: 'circle-filled', color: 'charts.red' });
+            expect(unreadErrRes.description).to.equal('Error (unread) • app');
+
+            const rawError: ParsedAgent = {
+                id: 'w1:p3',
+                name: 'codex',
+                status: 'error',
+                statusType: 'error',
+                statusIcon: '❌',
+                isWorking: false,
+                isBlocked: false,
+                isError: true,
+                workspaceId: 'w1',
+                workspaceLabel: 'app'
+            };
+            const rawErrRes = formatAgentDisplay(rawError);
+            expect(rawErrRes.statusIconFile).to.equal('status-red.svg');
+            expect(rawErrRes.description).to.equal('Error • app');
+
+            const ackedError: ParsedAgent = {
+                ...rawError,
+                id: 'w1:p4',
+                unacknowledged: false,
+                errorAcknowledged: true
+            };
+            const ackErrRes = formatAgentDisplay(ackedError);
+            expect(ackErrRes.statusIconFile).to.equal('status-gray.svg');
+            expect(ackErrRes.statusThemeIcon).to.deep.equal({ id: 'circle-filled', color: 'charts.gray' });
+            expect(ackErrRes.description).to.equal('Error (ack) • app');
+        });
     });
 
     describe('formatWorkspaceDisplay', () => {
@@ -573,8 +696,8 @@ describe('formatters Unit Tests', () => {
             expect(result.statusIcon).to.equal('🔴');
             expect(result.statusThemeIcon).to.deep.equal({ id: 'circle-filled', color: 'charts.red' });
             expect(result.statusIconFile).to.equal('status-red.svg');
-            expect(result.agentBadges).to.equal('🔴 1, 🟢 2, 🟡 1');
-            expect(result.description).to.equal('[🔴 1, 🟢 2, 🟡 1]');
+            expect(result.agentBadges).to.equal('🔴 1, 🟡 1, 🟢 2');
+            expect(result.description).to.equal('[🔴 1, 🟡 1, 🟢 2]');
             expect(result.tooltip).to.include('Active Agents (4):');
         });
 
@@ -660,6 +783,64 @@ describe('formatters Unit Tests', () => {
             expect(result.statusThemeIcon).to.deep.equal({ id: 'circle-outline', color: 'disabledForeground' });
             expect(result.statusIconFile).to.equal('status-none.svg');
         });
+
+        it('uses effective badge icons for error, unread done, and acknowledged error in workspace rollup and badges', () => {
+            const ws: ParsedWorkspace = {
+                id: 'ws-attn',
+                label: 'attn-project',
+                cwd: '/path/to/attn',
+                focused: false
+            };
+
+            const agents: ParsedAgent[] = [
+                {
+                    id: 'p1',
+                    name: 'a1',
+                    status: 'done',
+                    statusType: 'done',
+                    statusIcon: '⚪',
+                    isWorking: false,
+                    isBlocked: false,
+                    unacknowledged: true,
+                    unacknowledgedReason: 'done',
+                    workspaceId: 'ws-attn'
+                },
+                {
+                    id: 'p2',
+                    name: 'a2',
+                    status: 'error',
+                    statusType: 'error',
+                    statusIcon: '❌',
+                    isWorking: false,
+                    isBlocked: false,
+                    errorAcknowledged: true,
+                    workspaceId: 'ws-attn'
+                },
+                {
+                    id: 'p3',
+                    name: 'a3',
+                    status: 'idle',
+                    statusType: 'idle',
+                    statusIcon: '🟡',
+                    isWorking: false,
+                    isBlocked: false,
+                    unacknowledged: true,
+                    unacknowledgedReason: 'error',
+                    workspaceId: 'ws-attn'
+                }
+            ];
+
+            const result = formatWorkspaceDisplay(ws, [], agents);
+            expect(result.statusIcon).to.equal('❌');
+            expect(result.statusIconFile).to.equal('status-red.svg');
+            expect(result.agentBadges).to.equal('❌ 1, ✅ 1, ⚪ 1');
+
+            const unreadDoneOnly = formatWorkspaceDisplay(ws, [], [agents[0]]);
+            expect(unreadDoneOnly.statusIcon).to.equal('✅');
+            expect(unreadDoneOnly.statusIconFile).to.equal('status-blue.svg');
+            expect(unreadDoneOnly.statusThemeIcon).to.deep.equal({ id: 'circle-filled', color: 'charts.blue' });
+            expect(unreadDoneOnly.agentBadges).to.equal('a1 ✅');
+        });
     });
 
     describe('getAggregateStatusIcon', () => {
@@ -671,10 +852,37 @@ describe('formatters Unit Tests', () => {
             const agents = [
                 { statusIcon: '🟢' },
                 { statusIcon: '🔴' },
+                { statusIcon: '❌', statusType: 'error' },
+                { statusIcon: '⚪', statusType: 'done', unacknowledgedReason: 'done' },
                 { statusIcon: '🟡' },
                 { statusIcon: '⚪' }
             ] as ParsedAgent[];
             expect(getAggregateStatusIcon(agents)).to.equal('🔴');
+        });
+
+        it('prioritizes ❌ Error over ✅ Unread Done, 🟡 Idle, 🟢 Working, and ⚪ Done', () => {
+            const agents = [
+                { statusIcon: '⚪', statusType: 'done', unacknowledgedReason: 'done' },
+                { statusIcon: '🟡', statusType: 'idle', unacknowledgedReason: 'error' },
+                { statusIcon: '🟢' }
+            ] as ParsedAgent[];
+            expect(getAggregateStatusIcon(agents)).to.equal('❌');
+        });
+
+        it('prioritizes ✅ Unread Done over 🟡 Idle, 🟢 Working, and ⚪ Done', () => {
+            const agents = [
+                { statusIcon: '🟡' },
+                { statusIcon: '⚪', statusType: 'done', unacknowledgedReason: 'done' },
+                { statusIcon: '🟢' }
+            ] as ParsedAgent[];
+            expect(getAggregateStatusIcon(agents)).to.equal('✅');
+        });
+
+        it('treats errorAcknowledged as ⚪ rather than ❌', () => {
+            const agents = [
+                { statusIcon: '❌', statusType: 'error', errorAcknowledged: true }
+            ] as ParsedAgent[];
+            expect(getAggregateStatusIcon(agents)).to.equal('⚪');
         });
 
         it('prioritizes 🟡 Idle/Waiting over 🟢 Working and ⚪ Done', () => {
@@ -705,6 +913,14 @@ describe('formatters Unit Tests', () => {
     describe('getWorkspaceStatusThemeIcon', () => {
         it('maps 🔴 to charts.red circle-filled', () => {
             expect(getWorkspaceStatusThemeIcon('🔴')).to.deep.equal({ id: 'circle-filled', color: 'charts.red' });
+        });
+
+        it('maps ❌ to charts.red circle-filled', () => {
+            expect(getWorkspaceStatusThemeIcon('❌')).to.deep.equal({ id: 'circle-filled', color: 'charts.red' });
+        });
+
+        it('maps ✅ to charts.blue circle-filled', () => {
+            expect(getWorkspaceStatusThemeIcon('✅')).to.deep.equal({ id: 'circle-filled', color: 'charts.blue' });
         });
 
         it('maps 🟡 to charts.yellow circle-filled', () => {
@@ -748,11 +964,25 @@ describe('formatters Unit Tests', () => {
         it('maps undefined to disabledForeground circle-outline', () => {
             expect(getAgentStatusThemeIcon(undefined, false)).to.deep.equal({ id: 'circle-outline', color: 'disabledForeground' });
         });
+
+        it('handles optional agentMeta for unread done, unread error, and acknowledged error', () => {
+            expect(getAgentStatusThemeIcon('⚪', false, { statusType: 'done', unacknowledgedReason: 'done' })).to.deep.equal({ id: 'circle-filled', color: 'charts.blue' });
+            expect(getAgentStatusThemeIcon('🟡', false, { statusType: 'idle', unacknowledgedReason: 'error' })).to.deep.equal({ id: 'circle-filled', color: 'charts.red' });
+            expect(getAgentStatusThemeIcon('❌', false, { statusType: 'error', errorAcknowledged: true })).to.deep.equal({ id: 'circle-filled', color: 'charts.gray' });
+        });
     });
 
     describe('getWorkspaceStatusIconFile', () => {
         it('maps 🔴 to status-red.svg', () => {
             expect(getWorkspaceStatusIconFile('🔴')).to.equal('status-red.svg');
+        });
+
+        it('maps ❌ to status-red.svg', () => {
+            expect(getWorkspaceStatusIconFile('❌')).to.equal('status-red.svg');
+        });
+
+        it('maps ✅ to status-blue.svg', () => {
+            expect(getWorkspaceStatusIconFile('✅')).to.equal('status-blue.svg');
         });
 
         it('maps 🟡 to status-yellow.svg', () => {
@@ -795,6 +1025,12 @@ describe('formatters Unit Tests', () => {
 
         it('maps undefined to status-none.svg', () => {
             expect(getAgentStatusIconFile(undefined, false)).to.equal('status-none.svg');
+        });
+
+        it('handles optional agentMeta for unread done, unread error, and acknowledged error', () => {
+            expect(getAgentStatusIconFile('⚪', false, { statusType: 'done', unacknowledgedReason: 'done' })).to.equal('status-blue.svg');
+            expect(getAgentStatusIconFile('🟡', false, { statusType: 'idle', unacknowledgedReason: 'error' })).to.equal('status-red.svg');
+            expect(getAgentStatusIconFile('❌', false, { statusType: 'error', errorAcknowledged: true })).to.equal('status-gray.svg');
         });
     });
 
@@ -856,6 +1092,119 @@ describe('formatters Unit Tests', () => {
             const result = sortAgents(sampleAgents, 'priority');
             // blocked (w3:p1) -> working (w1:p2) -> idle (w1:p1) -> done (w2:p1)
             expect(result.map(a => a.id)).to.deep.equal(['w3:p1', 'w1:p2', 'w1:p1', 'w2:p1']);
+        });
+
+        it('sorts agents in "priority" mode across all 7 attention buckets', () => {
+            const allBuckets: ParsedAgent[] = [
+                {
+                    id: 'b6-unknown',
+                    name: 'unknown',
+                    status: 'unknown',
+                    statusType: 'unknown',
+                    statusIcon: '⚪',
+                    isWorking: false,
+                    isBlocked: false,
+                    workspaceLabel: 'a'
+                },
+                {
+                    id: 'b5-acked-error',
+                    name: 'acked-err',
+                    status: 'error',
+                    statusType: 'error',
+                    statusIcon: '❌',
+                    isWorking: false,
+                    isBlocked: false,
+                    errorAcknowledged: true,
+                    workspaceLabel: 'a'
+                },
+                {
+                    id: 'b5-acked-done',
+                    name: 'acked-done',
+                    status: 'done',
+                    statusType: 'done',
+                    statusIcon: '⚪',
+                    isWorking: false,
+                    isBlocked: false,
+                    workspaceLabel: 'b'
+                },
+                {
+                    id: 'b4-idle',
+                    name: 'idle',
+                    status: 'idle',
+                    statusType: 'idle',
+                    statusIcon: '🟡',
+                    isWorking: false,
+                    isBlocked: false,
+                    workspaceLabel: 'a'
+                },
+                {
+                    id: 'b3-working',
+                    name: 'working',
+                    status: 'working',
+                    statusType: 'working',
+                    statusIcon: '🟢',
+                    isWorking: true,
+                    isBlocked: false,
+                    workspaceLabel: 'a'
+                },
+                {
+                    id: 'b2-unread-done',
+                    name: 'unread-done',
+                    status: 'done',
+                    statusType: 'done',
+                    statusIcon: '⚪',
+                    isWorking: false,
+                    isBlocked: false,
+                    unacknowledged: true,
+                    unacknowledgedReason: 'done',
+                    workspaceLabel: 'a'
+                },
+                {
+                    id: 'b1-unread-error-idle',
+                    name: 'unread-err',
+                    status: 'idle',
+                    statusType: 'idle',
+                    statusIcon: '🟡',
+                    isWorking: false,
+                    isBlocked: false,
+                    unacknowledged: true,
+                    unacknowledgedReason: 'error',
+                    workspaceLabel: 'b'
+                },
+                {
+                    id: 'b1-active-error',
+                    name: 'active-err',
+                    status: 'error',
+                    statusType: 'error',
+                    statusIcon: '❌',
+                    isWorking: false,
+                    isBlocked: false,
+                    workspaceLabel: 'a'
+                },
+                {
+                    id: 'b0-blocked',
+                    name: 'blocked',
+                    status: 'blocked',
+                    statusType: 'blocked',
+                    statusIcon: '🔴',
+                    isWorking: false,
+                    isBlocked: true,
+                    workspaceLabel: 'a'
+                }
+            ];
+
+            const result = sortAgents(allBuckets, 'priority');
+            expect(result.map(a => a.id)).to.deep.equal([
+                'b0-blocked',
+                'b1-active-error',
+                'b1-unread-error-idle',
+                'b2-unread-done',
+                'b3-working',
+                'b4-idle',
+                'b5-acked-error',
+                'b5-acked-done',
+                'b6-unknown'
+            ]);
         });
 
         it('preserves non-mutating copy of input array', () => {
