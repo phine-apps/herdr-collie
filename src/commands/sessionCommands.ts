@@ -164,6 +164,13 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
             }
 
             await ctx.openOrAttachTerminal(target, isAgent, displayLabel, targetSession, targetWorkspaceId);
+            if (targetSession === ctx.getActiveSidebarSession()) {
+                if (isAgent && target) {
+                    ctx.agentHUD?.acknowledgeAgent?.(target);
+                } else if (!isAgent && (targetWorkspaceId || target)) {
+                    ctx.agentHUD?.acknowledgeWorkspace?.(targetWorkspaceId || target);
+                }
+            }
         }
     );
 
@@ -699,31 +706,97 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
             }
         }
 
-        if (!isSafeCliTargetId(targetAgent)) {
+        if (!targetAgent || !isSafeCliTargetId(targetAgent)) {
             vscode.window.showInformationMessage(l10n.t('No active agent selected to inspect.'));
             return;
         }
+        const safeTargetAgent = targetAgent;
 
         if (!agentOutputChannel) {
             agentOutputChannel = vscode.window.createOutputChannel('Herdr Agent Output');
             context.subscriptions.push(agentOutputChannel);
         }
 
-        execHerdr(['--session', targetSession, 'agent', 'read', targetAgent, '--source', 'recent-unwrapped', '--lines', '50'], (err, stdout) => {
+        execHerdr(['--session', targetSession, 'agent', 'read', safeTargetAgent, '--source', 'recent-unwrapped', '--lines', '50'], (err, stdout) => {
             if (err) {
                 vscode.window.showErrorMessage(l10n.t('Failed to read agent output: {0}', err.message));
                 return;
             }
             agentOutputChannel!.clear();
-            agentOutputChannel!.appendLine(`=== Herdr Agent Output [${targetAgent}] (${new Date().toLocaleTimeString()}) ===\n`);
+            agentOutputChannel!.appendLine(`=== Herdr Agent Output [${safeTargetAgent}] (${new Date().toLocaleTimeString()}) ===\n`);
             agentOutputChannel!.appendLine(stdout || l10n.t('(No output available)'));
             agentOutputChannel!.show(true);
+            if (targetSession === ctx.getActiveSidebarSession()) {
+                ctx.agentHUD?.acknowledgeAgent?.(safeTargetAgent);
+                ctx.refreshAllProviders({ includeHUDs: true, includeSessions: false });
+            }
         });
     });
 
     const showAgentHUDDisposable = vscode.commands.registerCommand('herdr-collie.showAgentHUD', async () => {
         if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
         await ctx.agentHUD.showHUDQuickPick();
+    });
+
+    const jumpToNextAttentionDisposable = vscode.commands.registerCommand('herdr-collie.jumpToNextAttention', async () => {
+        if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
+        const next = await ctx.agentHUD.jumpToNextAttention();
+        if (!next) {
+            vscode.window.showInformationMessage(l10n.t('No agents currently need attention.'));
+            return;
+        }
+        const agentName = next.agent.name && next.agent.name !== next.agent.id ? next.agent.name : 'Agent';
+        const wsName = next.agent.workspaceLabel || (next.agent.workspaceId ? l10n.t('Workspace {0}', next.agent.workspaceId) : '');
+        const displayLabel = wsName ? `${agentName} [${wsName}]` : agentName;
+        await ctx.openOrAttachTerminal(
+            next.agent.id,
+            true,
+            displayLabel,
+            ctx.getActiveSidebarSession(),
+            next.agent.workspaceId
+        );
+    });
+
+    const acknowledgeAgentDisposable = vscode.commands.registerCommand(
+        'herdr-collie.acknowledgeAgent',
+        async (item?: HerdrWorkspaceTreeItem | { targetId?: string }) => {
+            let targetId = (item && 'rawId' in item)
+                ? item.rawId
+                : (item && 'targetId' in item ? item.targetId : undefined);
+
+            if (!targetId) {
+                const candidates = ctx.agentHUD.getUnacknowledgedAgents();
+                if (candidates.length === 0) {
+                    vscode.window.showInformationMessage(l10n.t('No unacknowledged agents found.'));
+                    return;
+                }
+                const picked = await vscode.window.showQuickPick(
+                    candidates.map(a => {
+                        const displayInfo = formatAgentDisplay(a);
+                        return {
+                            label: displayInfo.label,
+                            description: displayInfo.description,
+                            detail: a.statusMessage || a.latestOutput,
+                            targetId: a.id
+                        };
+                    }),
+                    {
+                        title: l10n.t('Acknowledge Agent'),
+                        placeHolder: l10n.t('Select an agent to acknowledge')
+                    }
+                );
+                if (!picked) return;
+                targetId = picked.targetId;
+            }
+
+            ctx.agentHUD.acknowledgeAgent(targetId);
+            ctx.refreshAllProviders({ includeHUDs: false, includeSessions: false });
+        }
+    );
+
+    const acknowledgeAllAgentsDisposable = vscode.commands.registerCommand('herdr-collie.acknowledgeAllAgents', () => {
+        ctx.agentHUD.acknowledgeAllAgents();
+        ctx.refreshAllProviders({ includeHUDs: false, includeSessions: false });
     });
 
     context.subscriptions.push(
@@ -745,6 +818,9 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         createTabDisposable,
         closeTabDisposable,
         peekAgentOutputDisposable,
-        showAgentHUDDisposable
+        showAgentHUDDisposable,
+        jumpToNextAttentionDisposable,
+        acknowledgeAgentDisposable,
+        acknowledgeAllAgentsDisposable
     );
 }
