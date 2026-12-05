@@ -4,6 +4,8 @@
 .agent/
 .agents/
 .superpowers/
+.worktrees/
+worktrees/
 .gitignore
 
 # Source & Tests
