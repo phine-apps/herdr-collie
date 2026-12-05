@@ -3,7 +3,9 @@
  * Licensed under the MIT License.
  */
 import { AgentHUD } from '../agentHUD';
+import { AgentPeekProvider } from '../agentPeekProvider';
 import { WorktreeConflictRadar } from '../conflictRadar';
+import { FocusHistory, FocusHistoryCoordinator } from '../focusHistory';
 import { HerdrReviewController, HerdrReviewChangesProvider } from '../reviewManager';
 import { HerdrSessionProvider, HerdrWorkspaceProvider } from '../sidebarProviders';
 import { HerdrSocketClient } from '../socketClient';
@@ -45,4 +47,8 @@ export interface CommandContext {
     reviewChangesProvider: HerdrReviewChangesProvider;
     terminalShellMonitor: TerminalShellMonitor;
     getConflictRadar(): WorktreeConflictRadar | undefined;
+    focusHistory?: FocusHistory;
+    focusHistoryCoordinator?: FocusHistoryCoordinator;
+    agentPeekProvider?: AgentPeekProvider;
+    syncFocusHistoryContext?: () => void;
 }

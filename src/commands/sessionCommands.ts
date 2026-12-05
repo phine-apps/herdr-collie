@@ -13,14 +13,26 @@ import {
     parseAgents,
     parsePanes,
     parseSnapshotWorkspaces,
-    parseSnapshotAgents
+    parseSnapshotTabs,
+    parseSnapshotAgents,
+    isAgentBlocked,
+    ParsedAgent
 } from '../parsers';
-import { validateSessionName, isSafeCliTargetId } from '../socketClient';
+import { HerdrSessionSnapshot, validateSessionName, isSafeCliTargetId } from '../socketClient';
 import { listGitWorktrees, getRepoRoot, openWorkspaceFolderInWindow } from '../worktreeManager';
 import { HerdrWorkspaceTreeItem, HerdrTabTreeItem } from '../workspaceDragAndDrop';
 import { ensureWorkspaceTrustedForAction } from '../workspaceTrust';
 import { getWorktreesForCwds } from '../gitContext';
 import { fetchActiveSessions, fetchRunningSessions, TargetQuickPickItem, SessionQuickPickItem } from '../herdrBridge';
+import { FocusHistoryEntry } from '../focusHistory';
+import {
+    AGENT_PEEK_SCHEME,
+    AgentPeekProvider,
+    PEEK_LINE_COUNTS,
+    PeekLineCount,
+    buildAgentPeekUri,
+    parseAgentPeekUri
+} from '../agentPeekProvider';
 import { CommandContext } from './types';
 
 function extractAgentTargetId(item: unknown): string | undefined {
@@ -38,8 +50,263 @@ function extractAgentTargetId(item: unknown): string | undefined {
     return undefined;
 }
 
+function isValidPeekLineCount(value: unknown): value is PeekLineCount {
+    return value === 50 || value === 200 || value === 500;
+}
+
+function resolvePeekTarget(
+    uriArg?: vscode.Uri | string
+): { uri: vscode.Uri; sessionName: string; agentId: string } | null {
+    let candidate: vscode.Uri | undefined;
+    if (uriArg === undefined || uriArg === null) {
+        candidate = vscode.window.activeTextEditor?.document?.uri;
+    } else if (typeof uriArg === 'string') {
+        const trimmed = uriArg.trim();
+        if (!trimmed) {
+            candidate = vscode.window.activeTextEditor?.document?.uri;
+        } else {
+            try {
+                candidate = vscode.Uri.parse(trimmed, true);
+            } catch {
+                return null;
+            }
+        }
+    } else if (typeof uriArg === 'object' && 'scheme' in uriArg) {
+        candidate = uriArg as vscode.Uri;
+    } else {
+        return null;
+    }
+
+    const parsed = parseAgentPeekUri(candidate);
+    if (!parsed) {
+        return null;
+    }
+    return {
+        uri: buildAgentPeekUri(parsed.sessionName, parsed.agentId),
+        sessionName: parsed.sessionName,
+        agentId: parsed.agentId
+    };
+}
+
+function formatAgentFocusLabel(agent: ParsedAgent | undefined, agentId: string): string {
+    if (!agent) {
+        return agentId;
+    }
+    const agentName = agent.name?.trim() || agentId;
+    const wsName = agent.workspaceLabel || (agent.workspaceId ? l10n.t('Workspace {0}', agent.workspaceId) : '');
+    return wsName ? `${agentName} [${wsName}]` : agentName;
+}
+
+function createSnapshotLivenessChecker(
+    snapshot: HerdrSessionSnapshot
+): (entry: FocusHistoryEntry) => boolean {
+    const parsedWorkspaces = parseSnapshotWorkspaces(snapshot);
+    const parsedAgents = parseSnapshotAgents(snapshot, parsedWorkspaces);
+    const parsedTabs = parseSnapshotTabs(snapshot);
+
+    const liveWorkspaceIds = new Set<string>(parsedWorkspaces.map(w => w.id));
+    if (Array.isArray(snapshot.panes)) {
+        for (const pane of snapshot.panes) {
+            if (pane && typeof pane.workspace_id === 'string' && pane.workspace_id) {
+                liveWorkspaceIds.add(pane.workspace_id);
+            }
+        }
+    }
+    const liveAgentIds = new Set<string>(parsedAgents.map(a => a.id));
+    const livePaneIds = new Set<string>(
+        Array.isArray(snapshot.panes)
+            ? snapshot.panes.filter(p => p && typeof p.pane_id === 'string').map(p => p.pane_id)
+            : []
+    );
+    const hasAgentsArray = Array.isArray(snapshot.agents);
+    const hasAgentsOrPanes = hasAgentsArray || Array.isArray(snapshot.panes);
+    const hasWorkspacesOrPanes = Array.isArray(snapshot.workspaces) || Array.isArray(snapshot.panes);
+    const hasTabsArray = Array.isArray(snapshot.tabs);
+    const liveTabIds = new Set<string>(parsedTabs.map(t => t.id));
+
+    return (entry: FocusHistoryEntry): boolean => {
+        if (entry.isAgent) {
+            if (!hasAgentsOrPanes) {
+                return true;
+            }
+            if (liveAgentIds.has(entry.target)) {
+                return true;
+            }
+            return !hasAgentsArray && liveAgentIds.size === 0 && livePaneIds.has(entry.target);
+        }
+        if (hasWorkspacesOrPanes && !liveWorkspaceIds.has(entry.target)) {
+            return false;
+        }
+        if (entry.tabId && hasTabsArray && !liveTabIds.has(entry.tabId)) {
+            return false;
+        }
+        return true;
+    };
+}
+
 export function registerSessionCommands(context: vscode.ExtensionContext, ctx: CommandContext): void {
-    let agentOutputChannel: vscode.OutputChannel | null = null;
+    let fallbackPeekProvider: AgentPeekProvider | undefined;
+
+    const getPeekProvider = (createIfMissing: boolean): AgentPeekProvider | undefined => {
+        if (ctx.agentPeekProvider) {
+            return ctx.agentPeekProvider;
+        }
+        if (!createIfMissing) {
+            return fallbackPeekProvider;
+        }
+        if (!fallbackPeekProvider) {
+            fallbackPeekProvider = new AgentPeekProvider({
+                resolveAgentMetadata: (sessionName, agentId) => {
+                    if (sessionName !== ctx.getActiveSidebarSession()) {
+                        return undefined;
+                    }
+                    return ctx.agentHUD?.getLatestEnrichedAgents?.()?.find(a => a.id === agentId);
+                }
+            });
+            context.subscriptions?.push(fallbackPeekProvider);
+            if (typeof vscode.workspace?.registerTextDocumentContentProvider === 'function') {
+                context.subscriptions?.push(
+                    vscode.workspace.registerTextDocumentContentProvider(AGENT_PEEK_SCHEME, fallbackPeekProvider)
+                );
+            }
+            if (typeof vscode.languages?.registerCodeLensProvider === 'function') {
+                context.subscriptions?.push(
+                    vscode.languages.registerCodeLensProvider({ scheme: AGENT_PEEK_SCHEME }, fallbackPeekProvider)
+                );
+            }
+        }
+        return fallbackPeekProvider;
+    };
+
+    const resolvePeekAgentSnapshot = (
+        sessionName: string,
+        agentId: string,
+        uri: vscode.Uri
+    ): ParsedAgent | undefined => {
+        const cached = getPeekProvider(false)?.getCachedState(uri)?.agentSnapshot;
+        if (cached) {
+            return cached;
+        }
+        if (sessionName === ctx.getActiveSidebarSession()) {
+            return ctx.agentHUD?.getLatestEnrichedAgents?.()?.find(a => a.id === agentId);
+        }
+        return undefined;
+    };
+
+    const syncFocusContext = (sessionName: string): void => {
+        if (ctx.syncFocusHistoryContext) {
+            ctx.syncFocusHistoryContext();
+            return;
+        }
+        if (!ctx.focusHistory) {
+            return;
+        }
+        const summary = ctx.focusHistory.getSummary(sessionName);
+        void Promise.resolve(
+            vscode.commands.executeCommand('setContext', 'herdr-collie.canFocusBack', summary.canGoBack)
+        ).catch(() => {});
+        void Promise.resolve(
+            vscode.commands.executeCommand('setContext', 'herdr-collie.canFocusForward', summary.canGoForward)
+        ).catch(() => {});
+    };
+
+    const resolveSnapshotLivenessChecker = async (
+        capturedSession: string
+    ): Promise<((entry: FocusHistoryEntry) => boolean) | undefined | 'session_changed'> => {
+        const socketClient = ctx.getSocketClient();
+        let snapshot: HerdrSessionSnapshot | null = null;
+        if (socketClient?.isConnected) {
+            if (typeof socketClient.getSnapshot === 'function') {
+                snapshot = await socketClient.getSnapshot().catch(() => null);
+                if (capturedSession !== ctx.getActiveSidebarSession()) {
+                    return 'session_changed';
+                }
+            }
+            if (!snapshot && typeof ctx.agentHUD?.getLatestSnapshot === 'function') {
+                snapshot = ctx.agentHUD.getLatestSnapshot();
+            }
+        }
+        return snapshot ? createSnapshotLivenessChecker(snapshot) : undefined;
+    };
+
+    const navigateAndAttach = async (
+        targetSession: string,
+        targetEntry: FocusHistoryEntry | undefined,
+        emptyMessage: string
+    ): Promise<void> => {
+        if (!targetEntry) {
+            syncFocusContext(targetSession);
+            vscode.window.showInformationMessage(emptyMessage);
+            return;
+        }
+        const focusHistory = ctx.focusHistory!;
+        focusHistory.beginProgrammaticNavigation(targetSession, targetEntry);
+        try {
+            const attached = await ctx.openOrAttachTerminal(
+                targetEntry.target,
+                targetEntry.isAgent,
+                targetEntry.displayLabel,
+                targetSession,
+                targetEntry.workspaceId,
+                targetEntry.tabId
+            );
+            if (attached === false || targetSession !== ctx.getActiveSidebarSession()) {
+                return;
+            }
+        } finally {
+            focusHistory.endProgrammaticNavigation(targetSession);
+            syncFocusContext(ctx.getActiveSidebarSession());
+        }
+    };
+
+    const handleDirectionalFocusNavigation = async (direction: 'back' | 'forward'): Promise<void> => {
+        if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
+        const emptyMessage = direction === 'back'
+            ? l10n.t('No previous focus target in history.')
+            : l10n.t('No forward focus target in history.');
+        const focusHistory = ctx.focusHistory;
+        if (!focusHistory) {
+            vscode.window.showInformationMessage(emptyMessage);
+            return;
+        }
+
+        const capturedSession = ctx.getActiveSidebarSession();
+        const livenessResult = await resolveSnapshotLivenessChecker(capturedSession);
+        if (livenessResult === 'session_changed') {
+            return;
+        }
+
+        const targetEntry = focusHistory.navigate(direction, capturedSession, livenessResult);
+        await navigateAndAttach(capturedSession, targetEntry, emptyMessage);
+    };
+
+    const handlePeekKeyAction = async (
+        uriArg: vscode.Uri | string | undefined,
+        keys: string[],
+        approved: boolean
+    ): Promise<void> => {
+        if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
+        const target = resolvePeekTarget(uriArg);
+        if (!target) return;
+
+        const agent = resolvePeekAgentSnapshot(target.sessionName, target.agentId, target.uri);
+        const agentName = agent?.name || target.agentId;
+        const sent = typeof ctx.agentHUD?.sendKeyActionToAgent === 'function'
+            ? await ctx.agentHUD.sendKeyActionToAgent(target.agentId, keys, target.sessionName)
+            : false;
+
+        if (!sent) {
+            vscode.window.showErrorMessage(l10n.t("Failed to send input to '{0}'.", agentName));
+            return;
+        }
+
+        vscode.window.showInformationMessage(
+            approved
+                ? l10n.t("Approved tool execution for '{0}' (Sent 'y')", agentName)
+                : l10n.t("Denied tool execution for '{0}' (Sent 'n')", agentName)
+        );
+        getPeekProvider(false)?.scheduleDeferredRefresh(target.uri, 400);
+    };
 
     const attachWorkspaceDisposable = vscode.commands.registerCommand(
         'herdr-collie.attachWorkspace',
@@ -705,19 +972,38 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         let targetAgent = extractAgentTargetId(item);
 
         if (!targetAgent) {
-            if (socketClient.isConnected) {
-                const snapshot = await socketClient.getSnapshot();
-                const agents = parseSnapshotAgents(snapshot);
-                if (agents.length > 0) {
-                    const picked = await vscode.window.showQuickPick(agents.map(a => ({
-                        label: `${a.statusIcon} ${a.name}`,
-                        description: a.status,
-                        detail: a.id,
-                        agentId: a.id
-                    })), { placeHolder: l10n.t('Select agent to peek output:') });
-                    if (!picked) return;
-                    targetAgent = picked.agentId;
-                }
+            let candidates: ParsedAgent[] = [];
+            const snapshot = socketClient.isConnected
+                ? await socketClient.getSnapshot()
+                : null;
+            if (snapshot) {
+                const parsedWs = parseSnapshotWorkspaces(snapshot, os.homedir());
+                const parsed = parseSnapshotAgents(snapshot, parsedWs);
+                candidates = typeof ctx.agentHUD?.enrichAgentsWithStateMetadata === 'function'
+                    ? ctx.agentHUD.enrichAgentsWithStateMetadata(parsed)
+                    : parsed;
+            } else if (typeof ctx.agentHUD?.getLatestEnrichedAgents === 'function') {
+                candidates = ctx.agentHUD.getLatestEnrichedAgents();
+            }
+
+            if (candidates.length > 0) {
+                const picked = await vscode.window.showQuickPick(
+                    candidates.map(a => {
+                        const displayInfo = formatAgentDisplay(a);
+                        return {
+                            label: displayInfo.label,
+                            description: displayInfo.description,
+                            detail: a.id,
+                            agentId: a.id
+                        };
+                    }),
+                    {
+                        title: l10n.t('Peek Agent Output'),
+                        placeHolder: l10n.t('Select agent to peek output:')
+                    }
+                );
+                if (!picked) return;
+                targetAgent = picked.agentId;
             }
         }
 
@@ -725,28 +1011,253 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
             vscode.window.showInformationMessage(l10n.t('No active agent selected to inspect.'));
             return;
         }
-        const safeTargetAgent = targetAgent;
-
-        if (!agentOutputChannel) {
-            agentOutputChannel = vscode.window.createOutputChannel('Herdr Agent Output');
-            context.subscriptions.push(agentOutputChannel);
+        const safeTargetAgent = targetAgent.trim();
+        const peekProvider = getPeekProvider(true);
+        if (!peekProvider) {
+            return;
         }
 
-        execHerdr(['--session', targetSession, 'agent', 'read', safeTargetAgent, '--source', 'recent-unwrapped', '--lines', '50'], (err, stdout) => {
-            if (err) {
-                vscode.window.showErrorMessage(l10n.t('Failed to read agent output: {0}', err.message));
+        const opened = await peekProvider.openPeek(safeTargetAgent, targetSession);
+        if (opened && targetSession === ctx.getActiveSidebarSession()) {
+            ctx.agentHUD?.acknowledgeAgent?.(safeTargetAgent);
+            ctx.refreshAllProviders({ includeHUDs: true, includeSessions: false });
+        }
+    });
+
+    const refreshPeekOutputDisposable = vscode.commands.registerCommand(
+        'herdr-collie.refreshPeekOutput',
+        async (uriArg?: vscode.Uri | string) => {
+            if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
+            const target = resolvePeekTarget(uriArg);
+            if (!target) return;
+
+            const peekProvider = getPeekProvider(false);
+            if (!peekProvider) return;
+            await peekProvider.refreshPeek(target.uri);
+        }
+    );
+
+    const changePeekLinesDisposable = vscode.commands.registerCommand(
+        'herdr-collie.changePeekLines',
+        async (uriArg?: vscode.Uri | string, explicitLines?: unknown) => {
+            if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
+            const target = resolvePeekTarget(uriArg);
+            if (!target) return;
+
+            const peekProvider = getPeekProvider(false);
+            if (!peekProvider) return;
+
+            if (isValidPeekLineCount(explicitLines)) {
+                await peekProvider.setPeekLines(target.uri, explicitLines);
                 return;
             }
-            agentOutputChannel!.clear();
-            agentOutputChannel!.appendLine(`=== Herdr Agent Output [${safeTargetAgent}] (${new Date().toLocaleTimeString()}) ===\n`);
-            agentOutputChannel!.appendLine(stdout || l10n.t('(No output available)'));
-            agentOutputChannel!.show(true);
-            if (targetSession === ctx.getActiveSidebarSession()) {
-                ctx.agentHUD?.acknowledgeAgent?.(safeTargetAgent);
-                ctx.refreshAllProviders({ includeHUDs: true, includeSessions: false });
+
+            const currentLines = peekProvider.getCachedState(target.uri)?.lines ?? 50;
+            const picks = PEEK_LINE_COUNTS.map((lineCount) => ({
+                label: lineCount === currentLines
+                    ? `$(check) ${l10n.t('{0} lines', lineCount)}`
+                    : `$(list-flat) ${l10n.t('{0} lines', lineCount)}`,
+                description: lineCount === currentLines ? l10n.t('Current') : undefined,
+                lines: lineCount
+            }));
+
+            const picked = await vscode.window.showQuickPick(picks, {
+                title: l10n.t('Peek Output Lines'),
+                placeHolder: l10n.t('Select number of output lines to display (current: {0})', currentLines)
+            });
+            if (!picked) return;
+            await peekProvider.setPeekLines(target.uri, picked.lines);
+        }
+    );
+
+    const replyFromPeekDisposable = vscode.commands.registerCommand(
+        'herdr-collie.replyFromPeek',
+        async (uriArg?: vscode.Uri | string) => {
+            if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
+            const target = resolvePeekTarget(uriArg);
+            if (!target) return;
+
+            const agent = resolvePeekAgentSnapshot(target.sessionName, target.agentId, target.uri);
+            const agentName = agent?.name || target.agentId;
+            const isBlocked = Boolean(agent && isAgentBlocked(agent));
+
+            const input = await vscode.window.showInputBox({
+                title: isBlocked
+                    ? l10n.t('Reply to Agent: {0}', agentName)
+                    : l10n.t('Prompt Agent: {0}', agentName),
+                prompt: isBlocked
+                    ? l10n.t('Enter reply to send to the agent')
+                    : l10n.t('Enter instructions for the agent'),
+                placeHolder: l10n.t('e.g. yes, proceed with tests')
+            });
+            const trimmedInput = input?.trim();
+            if (!trimmedInput) return;
+
+            let sent = false;
+            if (isBlocked) {
+                if (typeof ctx.agentHUD?.sendReplyInputToAgent === 'function') {
+                    sent = await ctx.agentHUD.sendReplyInputToAgent(target.agentId, trimmedInput, ['enter'], target.sessionName);
+                }
+            } else if (typeof ctx.agentHUD?.sendPromptToAgentPublic === 'function') {
+                sent = await ctx.agentHUD.sendPromptToAgentPublic(
+                    target.agentId,
+                    trimmedInput,
+                    agent?.workspaceCwd,
+                    target.sessionName
+                );
             }
-        });
-    });
+
+            if (!sent) {
+                vscode.window.showErrorMessage(l10n.t("Failed to send reply to '{0}'.", agentName));
+                return;
+            }
+
+            vscode.window.showInformationMessage(
+                isBlocked
+                    ? l10n.t("Sent reply to '{0}'", agentName)
+                    : l10n.t("Prompt sent to '{0}'", agentName)
+            );
+            getPeekProvider(false)?.scheduleDeferredRefresh(target.uri, 400);
+        }
+    );
+
+    const approveFromPeekDisposable = vscode.commands.registerCommand(
+        'herdr-collie.approveFromPeek',
+        async (uriArg?: vscode.Uri | string) => {
+            await handlePeekKeyAction(uriArg, ['y', 'enter'], true);
+        }
+    );
+
+    const denyFromPeekDisposable = vscode.commands.registerCommand(
+        'herdr-collie.denyFromPeek',
+        async (uriArg?: vscode.Uri | string) => {
+            await handlePeekKeyAction(uriArg, ['n', 'enter'], false);
+        }
+    );
+
+    const acknowledgeFromPeekDisposable = vscode.commands.registerCommand(
+        'herdr-collie.acknowledgeFromPeek',
+        async (uriArg?: vscode.Uri | string) => {
+            if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
+            const target = resolvePeekTarget(uriArg);
+            if (!target) return;
+
+            const activeSession = ctx.getActiveSidebarSession();
+            if (target.sessionName !== activeSession) {
+                vscode.window.showInformationMessage(
+                    l10n.t(
+                        'Cannot acknowledge agent from inactive session "{0}" (active session: "{1}").',
+                        target.sessionName,
+                        activeSession
+                    )
+                );
+                return;
+            }
+
+            ctx.agentHUD?.acknowledgeAgent?.(target.agentId);
+            if (typeof ctx.agentHUD?.getLatestEnrichedAgents === 'function') {
+                getPeekProvider(false)?.syncAgentMetadata(activeSession, ctx.agentHUD.getLatestEnrichedAgents());
+            }
+            ctx.refreshAllProviders({ includeHUDs: false, includeSessions: false });
+        }
+    );
+
+    const focusFromPeekDisposable = vscode.commands.registerCommand(
+        'herdr-collie.focusFromPeek',
+        async (uriArg?: vscode.Uri | string) => {
+            if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
+            const target = resolvePeekTarget(uriArg);
+            if (!target) return;
+
+            const agent = resolvePeekAgentSnapshot(target.sessionName, target.agentId, target.uri);
+            const displayLabel = formatAgentFocusLabel(agent, target.agentId);
+            await ctx.openOrAttachTerminal(
+                target.agentId,
+                true,
+                displayLabel,
+                target.sessionName,
+                agent?.workspaceId
+            );
+        }
+    );
+
+    const focusHistoryBackDisposable = vscode.commands.registerCommand(
+        'herdr-collie.focusHistoryBack',
+        async () => {
+            await handleDirectionalFocusNavigation('back');
+        }
+    );
+
+    const focusHistoryForwardDisposable = vscode.commands.registerCommand(
+        'herdr-collie.focusHistoryForward',
+        async () => {
+            await handleDirectionalFocusNavigation('forward');
+        }
+    );
+
+    const showFocusHistoryDisposable = vscode.commands.registerCommand(
+        'herdr-collie.showFocusHistory',
+        async () => {
+            if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
+            const focusHistory = ctx.focusHistory;
+            if (!focusHistory) {
+                vscode.window.showInformationMessage(l10n.t('No focus history recorded for this session.'));
+                return;
+            }
+
+            const capturedSession = ctx.getActiveSidebarSession();
+            const entries = focusHistory.getEntries(capturedSession);
+            const summary = focusHistory.getSummary(capturedSession);
+            if (entries.length === 0) {
+                syncFocusContext(capturedSession);
+                vscode.window.showInformationMessage(l10n.t('No focus history recorded for this session.'));
+                return;
+            }
+
+            const items: Array<vscode.QuickPickItem & { index: number }> = [];
+            for (let i = entries.length - 1; i >= 0; i--) {
+                const entry = entries[i];
+                const isCurrent = i === summary.cursor;
+                const icon = isCurrent
+                    ? '$(location)'
+                    : (entry.isAgent ? '$(hubot)' : '$(window)');
+                const kindLabel = entry.isAgent ? l10n.t('Agent') : l10n.t('Workspace');
+                const descParts = [kindLabel, entry.target];
+                if (entry.tabId) {
+                    descParts.push(entry.tabId);
+                }
+                if (isCurrent) {
+                    descParts.push(l10n.t('Current'));
+                }
+                items.push({
+                    label: `${icon} ${entry.displayLabel}`,
+                    description: descParts.join(' • '),
+                    detail: new Date(entry.recordedAt).toLocaleTimeString(),
+                    index: i
+                });
+            }
+
+            const picked = await vscode.window.showQuickPick(items, {
+                title: l10n.t('Herdr Focus History ({0})', capturedSession),
+                placeHolder: l10n.t('Select a focus target to jump to')
+            });
+            if (!picked || capturedSession !== ctx.getActiveSidebarSession()) {
+                return;
+            }
+
+            const livenessResult = await resolveSnapshotLivenessChecker(capturedSession);
+            if (livenessResult === 'session_changed') {
+                return;
+            }
+
+            const targetEntry = focusHistory.navigateToIndex(capturedSession, picked.index, livenessResult);
+            await navigateAndAttach(
+                capturedSession,
+                targetEntry,
+                l10n.t('Selected focus target is no longer active.')
+            );
+        }
+    );
 
     const showAgentHUDDisposable = vscode.commands.registerCommand('herdr-collie.showAgentHUD', async () => {
         if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
@@ -837,6 +1348,16 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         createTabDisposable,
         closeTabDisposable,
         peekAgentOutputDisposable,
+        refreshPeekOutputDisposable,
+        changePeekLinesDisposable,
+        replyFromPeekDisposable,
+        approveFromPeekDisposable,
+        denyFromPeekDisposable,
+        acknowledgeFromPeekDisposable,
+        focusFromPeekDisposable,
+        focusHistoryBackDisposable,
+        focusHistoryForwardDisposable,
+        showFocusHistoryDisposable,
         showAgentHUDDisposable,
         jumpToNextAttentionDisposable,
         acknowledgeAgentDisposable,

@@ -72,6 +72,8 @@ import { registerSessionCommands } from './commands/sessionCommands';
 import { registerContextCommands } from './commands/contextCommands';
 import { registerWorktreeCommands } from './commands/worktreeCommands';
 import { registerReviewCommands } from './commands/reviewCommands';
+import { FocusHistory, FocusHistoryCoordinator } from './focusHistory';
+import { AgentPeekProvider, AGENT_PEEK_SCHEME } from './agentPeekProvider';
 
 export {
     computeGitRelativePath,
@@ -189,6 +191,32 @@ export function activate(context: vscode.ExtensionContext) {
     // Feature 3: GUI Sidebar Manager (Socket-driven) & Agent/Workspace HUD
     const sessionProvider = new HerdrSessionProvider(getActiveSidebarSession, fetchActiveSessions);
     const agentHUD = new AgentHUD(socketClient, getActiveSidebarSession);
+    const focusHistory = new FocusHistory();
+    const syncFocusHistoryContext = () => {
+        const summary = focusHistory.getSummary(getActiveSidebarSession());
+        void Promise.resolve(
+            vscode.commands.executeCommand('setContext', 'herdr-collie.canFocusBack', summary.canGoBack)
+        ).catch(() => {});
+        void Promise.resolve(
+            vscode.commands.executeCommand('setContext', 'herdr-collie.canFocusForward', summary.canGoForward)
+        ).catch(() => {});
+    };
+    const focusHistoryCoordinator = new FocusHistoryCoordinator(focusHistory, undefined, {
+        onSettled: (settledSession, changed) => {
+            if (changed && settledSession === getActiveSidebarSession()) {
+                syncFocusHistoryContext();
+            }
+        }
+    });
+    const agentPeekProvider = new AgentPeekProvider({
+        resolveAgentMetadata: (sessionName, agentId) => {
+            if (sessionName !== getActiveSidebarSession()) {
+                return undefined;
+            }
+            return agentHUD.getLatestEnrichedAgents().find(a => a.id === agentId);
+        }
+    });
+    syncFocusHistoryContext();
     const workspaceProvider = new HerdrWorkspaceProvider('workspaces', socketClient, getActiveSidebarSession, context.extensionUri, (agents) => agentHUD.enrichAgentsWithStateMetadata(agents));
     const agentProvider = new HerdrWorkspaceProvider('agents', socketClient, getActiveSidebarSession, context.extensionUri, (agents) => agentHUD.enrichAgentsWithStateMetadata(agents));
     const workspaceHUD = new WorkspaceHUD(socketClient, getActiveSidebarSession, getWorktreesForCwds);
@@ -226,6 +254,19 @@ export function activate(context: vscode.ExtensionContext) {
         workspaceProvider,
         agentProvider,
         agentHUD,
+        focusHistoryCoordinator,
+        agentPeekProvider,
+        { dispose: () => focusHistory.reset() },
+        vscode.workspace.registerTextDocumentContentProvider(AGENT_PEEK_SCHEME, agentPeekProvider),
+        vscode.languages.registerCodeLensProvider({ scheme: AGENT_PEEK_SCHEME }, agentPeekProvider),
+        vscode.workspace.onDidCloseTextDocument((doc) => {
+            if (doc?.uri?.scheme === AGENT_PEEK_SCHEME) {
+                const remainingUris = vscode.workspace.textDocuments
+                    .filter(d => d !== doc && Boolean(d?.uri))
+                    .map(d => d.uri);
+                agentPeekProvider.handleDocumentClosed(doc.uri, remainingUris);
+            }
+        }),
         workspaceHUD,
         reviewController,
         reviewStatusBarItem,
@@ -468,8 +509,16 @@ export function activate(context: vscode.ExtensionContext) {
     };
 
     context.subscriptions.push(
+        agentHUD.onDidUpdateSnapshot(({ snapshot, agents, sessionName }) => {
+            agentPeekProvider.syncAgentMetadata(sessionName, agents);
+            if (sessionName === getActiveSidebarSession()) {
+                focusHistoryCoordinator.scheduleSnapshot(snapshot, agents, sessionName);
+                syncFocusHistoryContext();
+            }
+        }),
         agentHUD.onDidChangeAttentionState(() => {
             updateAgentBadge();
+            agentPeekProvider.syncAgentMetadata(getActiveSidebarSession(), agentHUD.getLatestEnrichedAgents());
             scheduleRefreshAllProviders(30, { includeHUDs: false, includeSessions: false });
         })
     );
@@ -574,6 +623,7 @@ export function activate(context: vscode.ExtensionContext) {
     const sessionSwitchCoordinator = createSessionSwitchCoordinator();
 
     const replaceSessionSocket = (newSession: string) => {
+        focusHistoryCoordinator.cancelPending();
         socketListenerDisposable?.dispose();
         socketClient.dispose();
         socketClient = new HerdrSocketClient(newSession);
@@ -585,6 +635,7 @@ export function activate(context: vscode.ExtensionContext) {
         workspaceHUD.updateSocketClient(socketClient, { refresh: false });
         workspaceDragAndDropController.updateSocketClient(socketClient);
         updateTreeViewDescriptions();
+        syncFocusHistoryContext();
         refreshAllProviders();
     };
 
@@ -679,6 +730,8 @@ export function activate(context: vscode.ExtensionContext) {
                     return;
                 }
                 vscode.window.showInformationMessage(l10n.t('Session "{0}" deleted.', trimmedSession));
+                focusHistory.clearSession(trimmedSession);
+                syncFocusHistoryContext();
 
                 if (activeSidebarSession === trimmedSession) {
                     const fallbackSession = getSessionName() !== trimmedSession ? getSessionName() : 'default';
@@ -879,11 +932,33 @@ export function activate(context: vscode.ExtensionContext) {
         updateTreeViewDescriptions,
         openOrAttachTerminal: async (target, isAgent, displayLabel, targetSession, targetWorkspaceId, targetTabId) => {
             const attached = await terminalBridge.openOrAttachTerminal(target, isAgent, displayLabel, targetSession, targetWorkspaceId, targetTabId);
-            if (attached && targetSession === getActiveSidebarSession()) {
-                if (isAgent && target) {
-                    agentHUD.acknowledgeAgent(target);
-                } else if (!isAgent && (targetWorkspaceId || target)) {
-                    agentHUD.acknowledgeWorkspace(targetWorkspaceId || target);
+            if (attached) {
+                if (targetSession === getActiveSidebarSession()) {
+                    if (isAgent && target) {
+                        agentHUD.acknowledgeAgent(target);
+                    } else if (!isAgent && (targetWorkspaceId || target)) {
+                        agentHUD.acknowledgeWorkspace(targetWorkspaceId || target);
+                    }
+                }
+                if (target && !focusHistory.isNavigatingProgrammatically(targetSession)) {
+                    const inferredWsFromTarget = target.includes(':') ? target.split(':')[0] : undefined;
+                    const activeSessionMatchWs = targetSession === getActiveSidebarSession()
+                        ? agentHUD.getLatestEnrichedAgents().find(a => a.id === target)?.workspaceId
+                        : undefined;
+                    const resolvedWsId = isAgent
+                        ? (targetWorkspaceId || activeSessionMatchWs || inferredWsFromTarget)
+                        : (targetWorkspaceId || target);
+                    const recorded = focusHistory.recordCollieAttach({
+                        sessionName: targetSession,
+                        target,
+                        isAgent,
+                        displayLabel: displayLabel || target,
+                        ...(resolvedWsId ? { workspaceId: resolvedWsId } : {}),
+                        ...(targetTabId ? { tabId: targetTabId } : {})
+                    });
+                    if (recorded && targetSession === getActiveSidebarSession()) {
+                        syncFocusHistoryContext();
+                    }
                 }
             }
             return attached;
@@ -902,7 +977,11 @@ export function activate(context: vscode.ExtensionContext) {
         reviewController,
         reviewChangesProvider,
         terminalShellMonitor,
-        getConflictRadar: () => conflictRadar
+        getConflictRadar: () => conflictRadar,
+        focusHistory,
+        focusHistoryCoordinator,
+        agentPeekProvider,
+        syncFocusHistoryContext
     };
 
     registerSessionCommands(context, commandCtx);
