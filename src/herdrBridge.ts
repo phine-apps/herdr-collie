@@ -135,7 +135,7 @@ export interface TerminalBridge extends vscode.Disposable {
         targetSession: string,
         targetWorkspaceId?: string,
         targetTabId?: string
-    ): Promise<void>;
+    ): Promise<boolean>;
     updateHerdrTerminalContext(terminal?: vscode.Terminal): void;
     registerListeners(context: vscode.ExtensionContext, getActiveSession: () => string): void;
 }
@@ -189,7 +189,7 @@ export function createTerminalBridge(
     const extensionManagedTerminals = new Set<vscode.Terminal>();
     const pendingTimers = new Set<NodeJS.Timeout>();
     const pendingRestoreTimers = new Map<vscode.Terminal, Set<NodeJS.Timeout>>();
-    const inFlightAttachBySession = new Map<string, Promise<void>>();
+    const inFlightAttachBySession = new Map<string, Promise<unknown>>();
     const latestAttachSeqBySession = new Map<string, number>();
     let activeTerminalContextSeq = 0;
     let creatingTerminal = false;
@@ -359,32 +359,32 @@ export function createTerminalBridge(
         targetSession: string,
         targetWorkspaceId?: string,
         targetTabId?: string
-    ): Promise<void> {
+    ): Promise<boolean> {
         if (!(await ensureWorkspaceTrustedForAction(vscode))) {
-            return;
+            return false;
         }
         if (target && !isSafeCliTargetId(target)) {
-            return;
+            return false;
         }
         if (targetTabId && !isSafeCliTargetId(targetTabId)) {
-            return;
+            return false;
         }
         if (targetWorkspaceId && !isSafeCliTargetId(targetWorkspaceId)) {
-            return;
+            return false;
         }
         const normalizedSession = sanitizeSessionName(targetSession) || 'default';
         const seq = (latestAttachSeqBySession.get(normalizedSession) || 0) + 1;
         latestAttachSeqBySession.set(normalizedSession, seq);
 
         const prevInFlight = inFlightAttachBySession.get(normalizedSession);
-        const runPromise = (async () => {
+        const runPromise = (async (): Promise<boolean> => {
             if (prevInFlight) {
                 try {
                     await prevInFlight;
                 } catch {}
             }
             if (disposed || latestAttachSeqBySession.get(normalizedSession) !== seq) {
-                return;
+                return false;
             }
             await openOrAttachTerminalInternal(
                 target,
@@ -394,6 +394,7 @@ export function createTerminalBridge(
                 targetWorkspaceId,
                 targetTabId
             );
+            return !disposed;
         })().finally(() => {
             if (inFlightAttachBySession.get(normalizedSession) === runPromise) {
                 inFlightAttachBySession.delete(normalizedSession);

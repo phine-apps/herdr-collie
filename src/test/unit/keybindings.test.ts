@@ -19,6 +19,9 @@ describe('Keybindings & Command Configuration in package.json', () => {
         expect(commandIds).to.include('herdr-collie.sendContext');
         expect(commandIds).to.include('herdr-collie.attachWorkspace');
         expect(commandIds).to.include('herdr-collie.showAgentHUD');
+        expect(commandIds).to.include('herdr-collie.jumpToNextAttention');
+        expect(commandIds).to.include('herdr-collie.acknowledgeAgent');
+        expect(commandIds).to.include('herdr-collie.acknowledgeAllAgents');
     });
 
     it('should define keybindings with 2-stroke ctrl+alt+h prefix chords', () => {
@@ -39,9 +42,33 @@ describe('Keybindings & Command Configuration in package.json', () => {
         expect(shortcutMap['herdr-collie.sendDiagnostics']).to.equal('ctrl+alt+h d');
         expect(shortcutMap['herdr-collie.showAgentHUD']).to.equal('ctrl+alt+h h');
         expect(shortcutMap['herdr-collie.launchWorktreeAgent']).to.equal('ctrl+alt+h l');
+        expect(shortcutMap['herdr-collie.jumpToNextAttention']).to.equal('ctrl+alt+h n');
 
         expect(macMap['herdr-collie.selectAgent']).to.equal('ctrl+alt+h a');
         expect(macMap['herdr-collie.selectWorkspace']).to.equal('ctrl+alt+h w');
+        expect(macMap['herdr-collie.jumpToNextAttention']).to.equal('ctrl+alt+h n');
+    });
+
+    it('should wire attention commands in commandPalette, view/title, and view/item/context menus', () => {
+        const menus = pkg.contributes.menus;
+        const paletteIds = (menus.commandPalette || []).map((m: any) => m.command);
+        expect(paletteIds).to.include('herdr-collie.jumpToNextAttention');
+        expect(paletteIds).to.include('herdr-collie.acknowledgeAgent');
+        expect(paletteIds).to.include('herdr-collie.acknowledgeAllAgents');
+
+        const ackAllTitle = (menus['view/title'] || []).find((m: any) => m.command === 'herdr-collie.acknowledgeAllAgents');
+        expect(ackAllTitle).to.exist;
+        expect(ackAllTitle.when).to.equal('view == herdr-collie.agents');
+        expect(ackAllTitle.group).to.equal('navigation@3');
+
+        const peekItem = (menus['view/item/context'] || []).find((m: any) => m.command === 'herdr-collie.peekAgentOutput');
+        expect(peekItem?.when).to.include('errorAgent');
+        expect(peekItem?.when).to.include('unreadDoneAgent');
+
+        const ackItem = (menus['view/item/context'] || []).find((m: any) => m.command === 'herdr-collie.acknowledgeAgent');
+        expect(ackItem).to.exist;
+        expect(ackItem.when).to.include('errorAgent');
+        expect(ackItem.when).to.include('unreadDoneAgent');
     });
 
     it('should NOT include mergeWorktree in keybindings', () => {

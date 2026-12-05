@@ -9,6 +9,8 @@ import { resetMockState } from '../helpers/mockVscode';
 import { HerdrWorkspaceProvider } from '../../sidebarProviders';
 import { WorkspaceHUD } from '../../workspaceHUD';
 import { HerdrSocketClient } from '../../socketClient';
+import { ParsedAgent } from '../../parsers';
+import { HerdrWorkspaceTreeItem } from '../../workspaceDragAndDrop';
 
 describe('sidebarProviders Unit Tests', () => {
     beforeEach(() => {
@@ -97,6 +99,121 @@ describe('sidebarProviders Unit Tests', () => {
             wsProvider.dispose();
             agentProvider.dispose();
             wsHud.dispose();
+        }
+    });
+
+    it('sets contextValue for blocked, error, unreadDone, and normal agents and enriches workspaces in socket snapshot mode', async () => {
+        const fakeSocket = {
+            isConnected: true,
+            getSnapshot: async () => ({
+                workspaces: [
+                    { id: 'w1', label: 'ws-unread-done', cwd: '/tmp/ws1', focused: false },
+                    { id: 'w2', label: 'ws-unread-err', cwd: '/tmp/ws2', focused: false },
+                    { id: 'w3', label: 'ws-acked-err', cwd: '/tmp/ws3', focused: false },
+                    { id: 'w4', label: 'ws-blocked', cwd: '/tmp/ws4', focused: false }
+                ],
+                panes: [],
+                agents: [
+                    { pane_id: 'w1:p1', workspace_id: 'w1', name: 'claude', agent_status: 'done' },
+                    { pane_id: 'w2:p1', workspace_id: 'w2', name: 'codex', agent_status: 'idle' },
+                    { pane_id: 'w3:p1', workspace_id: 'w3', name: 'cursor', agent_status: 'error' },
+                    { pane_id: 'w4:p1', workspace_id: 'w4', name: 'aider', agent_status: 'blocked', blocked_kind: 'question' },
+                    { pane_id: 'w1:p2', workspace_id: 'w1', name: 'worker', agent_status: 'working' }
+                ]
+            })
+        } as unknown as HerdrSocketClient;
+
+        const enrichAgents = (agents: ParsedAgent[]): ParsedAgent[] =>
+            agents.map(a => {
+                if (a.id === 'w1:p1') {
+                    return { ...a, unacknowledged: true, unacknowledgedReason: 'done' };
+                }
+                if (a.id === 'w2:p1') {
+                    return { ...a, unacknowledged: true, unacknowledgedReason: 'error' };
+                }
+                if (a.id === 'w3:p1') {
+                    return { ...a, unacknowledged: false, errorAcknowledged: true };
+                }
+                return { ...a, unacknowledged: false };
+            });
+
+        const wsProvider = new HerdrWorkspaceProvider('workspaces', fakeSocket, () => 'vscode', undefined, enrichAgents);
+        const agentProvider = new HerdrWorkspaceProvider('agents', fakeSocket, () => 'vscode', undefined, enrichAgents);
+
+        try {
+            const agentItems = await agentProvider.getChildren() as HerdrWorkspaceTreeItem[];
+            const byId = new Map(agentItems.map(item => [item.rawId, item]));
+
+            expect(byId.get('w4:p1')?.contextValue).to.equal('blockedAgent');
+            expect(byId.get('w2:p1')?.contextValue).to.equal('errorAgent');
+            expect(byId.get('w1:p1')?.contextValue).to.equal('unreadDoneAgent');
+            expect(byId.get('w3:p1')?.contextValue).to.equal('agent');
+            expect(byId.get('w1:p2')?.contextValue).to.equal('agent');
+
+            expect(String((byId.get('w1:p1')?.iconPath as any)?.fsPath || (byId.get('w1:p1')?.iconPath as any)?.path)).to.include('status-blue.svg');
+            expect(String((byId.get('w2:p1')?.iconPath as any)?.fsPath || (byId.get('w2:p1')?.iconPath as any)?.path)).to.include('status-red.svg');
+            expect(String((byId.get('w3:p1')?.iconPath as any)?.fsPath || (byId.get('w3:p1')?.iconPath as any)?.path)).to.include('status-gray.svg');
+
+            const wsItems = await wsProvider.getChildren() as HerdrWorkspaceTreeItem[];
+            const wsById = new Map(wsItems.map(item => [item.rawId, item]));
+
+            expect(String((wsById.get('w1')?.iconPath as any)?.fsPath || (wsById.get('w1')?.iconPath as any)?.path)).to.include('status-blue.svg');
+            expect(String((wsById.get('w2')?.iconPath as any)?.fsPath || (wsById.get('w2')?.iconPath as any)?.path)).to.include('status-red.svg');
+            expect(String((wsById.get('w3')?.iconPath as any)?.fsPath || (wsById.get('w3')?.iconPath as any)?.path)).to.include('status-gray.svg');
+            expect(String((wsById.get('w4')?.iconPath as any)?.fsPath || (wsById.get('w4')?.iconPath as any)?.path)).to.include('status-red.svg');
+        } finally {
+            wsProvider.dispose();
+            agentProvider.dispose();
+        }
+    });
+
+    it('applies enrichAgents and attention contextValue in CLI fallback mode', async () => {
+        const origExecFile = cp.execFile;
+        (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+            const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+            if (args.includes('workspace')) {
+                callback?.(null, JSON.stringify({ workspaces: [{ id: 'w1', label: 'ws-1', cwd: '/tmp/ws1', focused: true }] }), '');
+            } else if (args.includes('agent')) {
+                callback?.(null, JSON.stringify({
+                    agents: [
+                        { pane_id: 'w1:p1', workspace_id: 'w1', name: 'claude', agent_status: 'done' },
+                        { pane_id: 'w1:p2', workspace_id: 'w1', name: 'codex', agent_status: 'error' }
+                    ]
+                }), '');
+            } else if (args.includes('pane')) {
+                callback?.(null, JSON.stringify({ panes: [] }), '');
+            } else {
+                callback?.(null, JSON.stringify({ tabs: [] }), '');
+            }
+            return {} as any;
+        };
+
+        const disconnectedSocket = {
+            on: () => {},
+            off: () => {},
+            isConnected: false,
+            getSnapshot: async () => null
+        } as unknown as HerdrSocketClient;
+
+        const enrichAgents = (agents: ParsedAgent[]): ParsedAgent[] =>
+            agents.map(a => a.id === 'w1:p1' ? { ...a, unacknowledged: true, unacknowledgedReason: 'done' } : a);
+
+        const wsProvider = new HerdrWorkspaceProvider('workspaces', disconnectedSocket, () => 'vscode', undefined, enrichAgents);
+        const agentProvider = new HerdrWorkspaceProvider('agents', disconnectedSocket, () => 'vscode', undefined, enrichAgents);
+
+        try {
+            const agentItems = await agentProvider.getChildren() as HerdrWorkspaceTreeItem[];
+            const byId = new Map(agentItems.map(item => [item.rawId, item]));
+            expect(byId.get('w1:p1')?.contextValue).to.equal('unreadDoneAgent');
+            expect(byId.get('w1:p2')?.contextValue).to.equal('errorAgent');
+
+            const wsItems = await wsProvider.getChildren() as HerdrWorkspaceTreeItem[];
+            expect(String((wsItems[0]?.iconPath as any)?.fsPath || (wsItems[0]?.iconPath as any)?.path)).to.include('status-red.svg');
+            expect(String(wsItems[0]?.description)).to.include('claude ✅');
+        } finally {
+            (cp as any).execFile = origExecFile;
+            wsProvider.dispose();
+            agentProvider.dispose();
         }
     });
 });
