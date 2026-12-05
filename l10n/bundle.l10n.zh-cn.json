@@ -550,5 +550,21 @@
   "{0} (error unread)": "{0} (错误未读)",
   "{0} (ack)": "{0} (已确认)",
   "{0} (unread)": "{0} (未读)",
-  "{0} Error (ack)": "{0} 错误 (已确认)"
+  "{0} Error (ack)": "{0} 错误 (已确认)",
+  "Pending": "待更新",
+  "Refresh": "刷新",
+  "{0} -> {1} Lines": "{0} -> {1} 行",
+  "Reply...": "回复...",
+  "No previous focus target in history.": "历史记录中没有上一个聚焦目标。",
+  "No forward focus target in history.": "历史记录中没有下一个聚焦目标。",
+  "Peek Agent Output": "查看智能体输出 (Peek)",
+  "{0} lines": "{0} 行",
+  "Current": "当前",
+  "Peek Output Lines": "Peek 输出行数",
+  "Select number of output lines to display (current: {0})": "选择要显示的输出行数 (当前: {0})",
+  "Cannot acknowledge agent from inactive session \"{0}\" (active session: \"{1}\").": "无法确认非活跃会话 \"{0}\" 中的智能体 (当前活跃会话: \"{1}\")。",
+  "No focus history recorded for this session.": "当前会话尚未记录聚焦历史。",
+  "Herdr Focus History ({0})": "Herdr 焦点历史 ({0})",
+  "Select a focus target to jump to": "选择要跳转的聚焦目标",
+  "Selected focus target is no longer active.": "所选聚焦目标已不再活跃。"
 }

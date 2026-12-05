@@ -6,7 +6,7 @@ import * as path from 'path';
 import * as os from 'os';
 import * as vscode from 'vscode';
 import * as l10n from '@vscode/l10n';
-import { HerdrSocketClient, HerdrSessionSnapshot } from './socketClient';
+import { HerdrSocketClient, HerdrSessionSnapshot, isSafeCliTargetId, validateSessionName } from './socketClient';
 import {
     ParsedAgent,
     AgentStatusType,
@@ -37,6 +37,24 @@ export interface AgentDoneEvent {
     sessionName: string;
     diagnosticErrors: number;
     autoVerifyPassed: boolean;
+}
+
+export interface AgentHUDSnapshotEvent {
+    snapshot: HerdrSessionSnapshot | null;
+    agents: ParsedAgent[];
+    sessionName: string;
+}
+
+function isValidDispatchTargetId(id: unknown): id is string {
+    if (!isSafeCliTargetId(id)) {
+        return false;
+    }
+    const trimmed = id.trim();
+    return trimmed !== '.'
+        && trimmed !== '..'
+        && !trimmed.includes('..')
+        && !trimmed.includes('/')
+        && !trimmed.includes('\\');
 }
 
 export interface AutoVerifyDiagnosticsSummary {
@@ -187,6 +205,8 @@ export class AgentHUD implements vscode.Disposable {
     public readonly onDidChangeAttentionState = this._onDidChangeAttentionState.event;
     private _onDidAgentDone = new vscode.EventEmitter<AgentDoneEvent>();
     public readonly onDidAgentDone = this._onDidAgentDone.event;
+    private _onDidUpdateSnapshot = new vscode.EventEmitter<AgentHUDSnapshotEvent>();
+    public readonly onDidUpdateSnapshot = this._onDidUpdateSnapshot.event;
     private currentBlockedCount = 0;
     private currentUrgentCount = 0;
     private currentAttentionSummary: AttentionSummary = {
@@ -418,10 +438,11 @@ export class AgentHUD implements vscode.Disposable {
 
         const seq = ++this.refreshSequence;
         let fetchedSnapshot: HerdrSessionSnapshot | null = null;
+        const sessionName = this.getSessionName();
         const agents = await this.fetchAgentsWithCliFallback(
             options?.maxAgeMs ?? 0,
             this.socketClient,
-            this.getSessionName(),
+            sessionName,
             (snap) => { fetchedSnapshot = snap; }
         );
         if (this.isDisposed || seq !== this.refreshSequence) return;
@@ -429,6 +450,32 @@ export class AgentHUD implements vscode.Disposable {
         this.latestSnapshot = fetchedSnapshot;
         this.processAgentStateTransitions(agents, Date.now(), fetchedSnapshot);
         this.refreshCompletedSeq = seq;
+        this._onDidUpdateSnapshot.fire({
+            snapshot: this.latestSnapshot,
+            agents: [...this.latestEnrichedAgents],
+            sessionName
+        });
+    }
+
+    /**
+     * Returns a shallow copy of the latest parsed agents for the active session.
+     */
+    public getLatestRawAgents(): ParsedAgent[] {
+        return [...this.latestRawAgents];
+    }
+
+    /**
+     * Returns a shallow copy of the latest enriched agents (including AttentionTracker flags).
+     */
+    public getLatestEnrichedAgents(): ParsedAgent[] {
+        return [...this.latestEnrichedAgents];
+    }
+
+    /**
+     * Returns the latest Herdr session snapshot observed by the HUD (or null if unavailable).
+     */
+    public getLatestSnapshot(): HerdrSessionSnapshot | null {
+        return this.latestSnapshot;
     }
 
     /**
@@ -994,6 +1041,66 @@ export class AgentHUD implements vscode.Disposable {
         }
     }
 
+    private resolvePublicDispatchContext(
+        agentId: string,
+        sessionName?: string
+    ): { safeAgentId: string; targetSession: string; socketOverride: HerdrSocketClient | null } | null {
+        if (this.isDisposed || !isValidDispatchTargetId(agentId)) {
+            return null;
+        }
+        const activeSession = this.getSessionName();
+        let targetSession = activeSession;
+        if (sessionName !== undefined) {
+            const trimmedSession = sessionName.trim();
+            if (validateSessionName(trimmedSession) !== null) {
+                return null;
+            }
+            targetSession = trimmedSession;
+        }
+        const socketOverride = targetSession === activeSession ? this.socketClient : null;
+        return {
+            safeAgentId: agentId.trim(),
+            targetSession,
+            socketOverride
+        };
+    }
+
+    /**
+     * Sends key strokes (e.g. ['y', 'enter']) to an agent pane, routing non-active sessions via CLI `--session`.
+     */
+    public async sendKeyActionToAgent(agentId: string, keys: string[], sessionName?: string): Promise<boolean> {
+        const dispatch = this.resolvePublicDispatchContext(agentId, sessionName);
+        if (!dispatch || !Array.isArray(keys) || keys.length === 0 || keys.some(k => typeof k !== 'string' || k.length === 0)) {
+            return false;
+        }
+        return await this.sendKeysToAgent(dispatch.safeAgentId, keys, dispatch.targetSession, dispatch.socketOverride);
+    }
+
+    /**
+     * Sends text input (and optional trailing keys) to an agent pane, routing non-active sessions via CLI `--session`.
+     */
+    public async sendReplyInputToAgent(agentId: string, text: string, keys?: string[], sessionName?: string): Promise<boolean> {
+        const dispatch = this.resolvePublicDispatchContext(agentId, sessionName);
+        if (!dispatch || typeof text !== 'string') {
+            return false;
+        }
+        if (keys !== undefined && (!Array.isArray(keys) || keys.some(k => typeof k !== 'string' || k.length === 0))) {
+            return false;
+        }
+        return await this.sendInputToAgent(dispatch.safeAgentId, text, keys, dispatch.targetSession, dispatch.socketOverride);
+    }
+
+    /**
+     * Sends a prompt string to an agent, routing non-active sessions via CLI `--session`.
+     */
+    public async sendPromptToAgentPublic(agentId: string, prompt: string, cwd?: string, sessionName?: string): Promise<boolean> {
+        const dispatch = this.resolvePublicDispatchContext(agentId, sessionName);
+        if (!dispatch || typeof prompt !== 'string' || !prompt.trim()) {
+            return false;
+        }
+        return await this.sendPromptToAgent(dispatch.safeAgentId, prompt, cwd, dispatch.targetSession, dispatch.socketOverride);
+    }
+
     /**
      * Sends a prompt string to an agent via socket or CLI fallback
      */
@@ -1002,13 +1109,13 @@ export class AgentHUD implements vscode.Disposable {
         prompt: string,
         cwd?: string,
         sessionOverride?: string,
-        socketOverride?: HerdrSocketClient
+        socketOverride?: HerdrSocketClient | null
     ): Promise<boolean> {
         if (!agentId || agentId.startsWith('-')) {
             return false;
         }
-        const targetClient = socketOverride ?? this.socketClient;
-        if (targetClient.isConnected) {
+        const targetClient = socketOverride === undefined ? this.socketClient : socketOverride;
+        if (targetClient?.isConnected) {
             try {
                 await targetClient.sendAgentPrompt(agentId, prompt);
                 return true;
@@ -1043,11 +1150,11 @@ export class AgentHUD implements vscode.Disposable {
         agentId: string,
         keys: string[],
         sessionOverride?: string,
-        socketOverride?: HerdrSocketClient
+        socketOverride?: HerdrSocketClient | null
     ): Promise<boolean> {
         if (!agentId || agentId.startsWith('-')) return false;
-        const targetClient = socketOverride ?? this.socketClient;
-        if (targetClient.isConnected) {
+        const targetClient = socketOverride === undefined ? this.socketClient : socketOverride;
+        if (targetClient?.isConnected) {
             try {
                 await targetClient.sendPaneKeys(agentId, keys);
                 return true;
@@ -1057,7 +1164,7 @@ export class AgentHUD implements vscode.Disposable {
         }
 
         const session = sessionOverride ?? this.getSessionName();
-        const sessionArgs = ['--session', session];
+        const sessionArgs = session ? ['--session', session] : [];
         return await new Promise<boolean>((resolve) => {
             execHerdr([...sessionArgs, 'pane', 'send-keys', agentId, ...keys], undefined, (err) => {
                 resolve(!err);
@@ -1073,11 +1180,11 @@ export class AgentHUD implements vscode.Disposable {
         text: string,
         keys?: string[],
         sessionOverride?: string,
-        socketOverride?: HerdrSocketClient
+        socketOverride?: HerdrSocketClient | null
     ): Promise<boolean> {
         if (!agentId || agentId.startsWith('-')) return false;
-        const targetClient = socketOverride ?? this.socketClient;
-        if (targetClient.isConnected) {
+        const targetClient = socketOverride === undefined ? this.socketClient : socketOverride;
+        if (targetClient?.isConnected) {
             try {
                 await targetClient.sendPaneInput(agentId, text, keys);
                 return true;
@@ -1087,7 +1194,7 @@ export class AgentHUD implements vscode.Disposable {
         }
 
         const session = sessionOverride ?? this.getSessionName();
-        const sessionArgs = ['--session', session];
+        const sessionArgs = session ? ['--session', session] : [];
         const keyArgs = keys && keys.length > 0 ? keys : [];
         return await new Promise<boolean>((resolve) => {
             execHerdr([...sessionArgs, 'pane', 'send-text', agentId, text], (err) => {
@@ -1554,6 +1661,7 @@ export class AgentHUD implements vscode.Disposable {
         this._onDidChangeUrgentCount.dispose();
         this._onDidChangeAttentionState.dispose();
         this._onDidAgentDone.dispose();
+        this._onDidUpdateSnapshot.dispose();
         this.statusBarItem.dispose();
     }
 }

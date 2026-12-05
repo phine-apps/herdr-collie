@@ -305,6 +305,56 @@
         "command": "herdr-collie.acknowledgeAllAgents",
         "title": "%command.acknowledgeAllAgents%",
         "icon": "$(check-all)"
+      },
+      {
+        "command": "herdr-collie.focusHistoryBack",
+        "title": "%command.focusHistoryBack%",
+        "icon": "$(arrow-left)"
+      },
+      {
+        "command": "herdr-collie.focusHistoryForward",
+        "title": "%command.focusHistoryForward%",
+        "icon": "$(arrow-right)"
+      },
+      {
+        "command": "herdr-collie.showFocusHistory",
+        "title": "%command.showFocusHistory%",
+        "icon": "$(history)"
+      },
+      {
+        "command": "herdr-collie.refreshPeekOutput",
+        "title": "%command.refreshPeekOutput%",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "herdr-collie.changePeekLines",
+        "title": "%command.changePeekLines%",
+        "icon": "$(list-flat)"
+      },
+      {
+        "command": "herdr-collie.replyFromPeek",
+        "title": "%command.replyFromPeek%",
+        "icon": "$(comment)"
+      },
+      {
+        "command": "herdr-collie.approveFromPeek",
+        "title": "%command.approveFromPeek%",
+        "icon": "$(check)"
+      },
+      {
+        "command": "herdr-collie.denyFromPeek",
+        "title": "%command.denyFromPeek%",
+        "icon": "$(close)"
+      },
+      {
+        "command": "herdr-collie.acknowledgeFromPeek",
+        "title": "%command.acknowledgeFromPeek%",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "herdr-collie.focusFromPeek",
+        "title": "%command.focusFromPeek%",
+        "icon": "$(terminal)"
       }
     ],
     "menus": {
@@ -486,6 +536,65 @@
         },
         {
           "command": "herdr-collie.acknowledgeAllAgents"
+        },
+        {
+          "command": "herdr-collie.focusHistoryBack"
+        },
+        {
+          "command": "herdr-collie.focusHistoryForward"
+        },
+        {
+          "command": "herdr-collie.showFocusHistory"
+        },
+        {
+          "command": "herdr-collie.refreshPeekOutput",
+          "when": "resourceScheme == herdr-peek"
+        },
+        {
+          "command": "herdr-collie.changePeekLines",
+          "when": "resourceScheme == herdr-peek"
+        },
+        {
+          "command": "herdr-collie.replyFromPeek",
+          "when": "resourceScheme == herdr-peek"
+        },
+        {
+          "command": "herdr-collie.approveFromPeek",
+          "when": "resourceScheme == herdr-peek"
+        },
+        {
+          "command": "herdr-collie.denyFromPeek",
+          "when": "resourceScheme == herdr-peek"
+        },
+        {
+          "command": "herdr-collie.acknowledgeFromPeek",
+          "when": "resourceScheme == herdr-peek"
+        },
+        {
+          "command": "herdr-collie.focusFromPeek",
+          "when": "resourceScheme == herdr-peek"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "herdr-collie.refreshPeekOutput",
+          "when": "resourceScheme == herdr-peek",
+          "group": "navigation@1"
+        },
+        {
+          "command": "herdr-collie.changePeekLines",
+          "when": "resourceScheme == herdr-peek",
+          "group": "navigation@2"
+        },
+        {
+          "command": "herdr-collie.replyFromPeek",
+          "when": "resourceScheme == herdr-peek",
+          "group": "navigation@3"
+        },
+        {
+          "command": "herdr-collie.focusFromPeek",
+          "when": "resourceScheme == herdr-peek",
+          "group": "navigation@4"
         }
       ],
       "editor/context": [
@@ -585,6 +694,21 @@
           "command": "herdr-collie.acknowledgeAllAgents",
           "when": "view == herdr-collie.agents",
           "group": "navigation@3"
+        },
+        {
+          "command": "herdr-collie.focusHistoryBack",
+          "when": "view == herdr-collie.agents && herdr-collie.canFocusBack",
+          "group": "navigation@4"
+        },
+        {
+          "command": "herdr-collie.focusHistoryForward",
+          "when": "view == herdr-collie.agents && herdr-collie.canFocusForward",
+          "group": "navigation@5"
+        },
+        {
+          "command": "herdr-collie.showFocusHistory",
+          "when": "view == herdr-collie.agents",
+          "group": "1_actions@1"
         },
         {
           "command": "herdr-collie.selectReviewTarget",
@@ -961,6 +1085,16 @@
         "command": "herdr-collie.jumpToNextAttention",
         "key": "ctrl+alt+h n",
         "mac": "ctrl+alt+h n"
+      },
+      {
+        "command": "herdr-collie.focusHistoryBack",
+        "key": "ctrl+alt+h left",
+        "mac": "ctrl+alt+h left"
+      },
+      {
+        "command": "herdr-collie.focusHistoryForward",
+        "key": "ctrl+alt+h right",
+        "mac": "ctrl+alt+h right"
       }
     ]
   },

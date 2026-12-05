@@ -18,6 +18,9 @@ import { createWorktree, resolveWorktreePath, listGitWorktrees } from '../../wor
 import { HerdrReviewController, HerdrReviewChangesProvider, getDiffCacheDir } from '../../reviewManager';
 import { resolveMainRepositoryRoot } from '../../gitContext';
 import { runGitCmd } from '../../executors';
+import { FocusHistory, FocusHistoryCoordinator } from '../../focusHistory';
+import { AgentPeekProvider, buildAgentPeekUri } from '../../agentPeekProvider';
+import { recordNonProgrammaticCollieAttach } from '../../extension';
 
 describe('Command Handler Unit & Multi-Root Tests', () => {
     let originalRegisterCommand: any;
@@ -651,45 +654,59 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
         expect(refreshCalls).to.have.lengthOf(6);
     });
 
-    it('herdr-collie.peekAgentOutput and attachWorkspace auto-ack target agent/workspace in active session', async () => {
+    it('herdr-collie.peekAgentOutput opens Virtual Document via AgentPeekProvider, auto-acks only on read success in active session, and attachWorkspace auto-acks target agent/workspace', async () => {
         const fakeContext = { subscriptions: [] } as any;
         const ackedAgents: string[] = [];
         const ackedWorkspaces: string[] = [];
         const refreshCalls: any[] = [];
-        const outputLines: string[] = [];
-
-        const origCreateOutputChannel = (mockVscode.window as any).createOutputChannel;
-        (mockVscode.window as any).createOutputChannel = () => ({
-            clear: () => {},
-            appendLine: (line: string) => { outputLines.push(line); },
-            show: () => {},
-            dispose: () => {}
-        });
+        let shouldFailRead = false;
 
         (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
             const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
-            callback?.(null, 'recent output line', '');
+            if (shouldFailRead) {
+                callback?.(new Error('read failed'), '', 'read failed');
+            } else {
+                callback?.(null, 'recent output line', '');
+            }
             return {} as any;
         };
 
+        const peekProvider = new AgentPeekProvider();
+        mockVscode.workspace.registerTextDocumentContentProvider('herdr-peek', peekProvider);
         try {
             registerSessionCommands(fakeContext, createMockCommandContext({
                 getActiveSidebarSession: () => 'vscode',
-                refreshAllProviders: (opts) => { refreshCalls.push(opts); },
+                refreshAllProviders: (opts?: any) => { refreshCalls.push(opts); },
+                agentPeekProvider: peekProvider,
                 agentHUD: {
                     acknowledgeAgent: (id: string) => { ackedAgents.push(id); return true; },
                     acknowledgeWorkspace: (id: string) => { ackedWorkspaces.push(id); return true; },
                     acknowledgeAllAgents: () => false,
                     jumpToNextAttention: async () => undefined,
-                    getUnacknowledgedAgents: () => []
+                    getUnacknowledgedAgents: () => [],
+                    getLatestEnrichedAgents: () => []
                 } as any
             }));
 
-            // peekAgentOutput auto-acks targetAgent (object and primitive string / non-object safe guard)
+            // peekAgentOutput opens Virtual Document and auto-acks targetAgent on read success
             await registeredHandlers.get('herdr-collie.peekAgentOutput')!({ rawId: 'pane-peek-1' });
             await registeredHandlers.get('herdr-collie.peekAgentOutput')!('pane-peek-str');
             await registeredHandlers.get('herdr-collie.peekAgentOutput')!(123 as any);
-            expect(outputLines.some(l => l.includes('recent output line'))).to.be.true;
+
+            expect(mockState.openedTextDocuments.map(d => d.uri.toString())).to.deep.equal([
+                'herdr-peek:///vscode/pane-peek-1.log',
+                'herdr-peek:///vscode/pane-peek-str.log'
+            ]);
+            expect(mockState.openedTextDocuments[0].content).to.include('=== Herdr Agent Peek: pane-peek-1 ===');
+            expect(mockState.openedTextDocuments[0].content).to.include('recent output line');
+            expect(mockState.shownDocuments).to.have.lengthOf(2);
+            expect(ackedAgents).to.deep.equal(['pane-peek-1', 'pane-peek-str']);
+            expect(refreshCalls).to.have.lengthOf(2);
+            expect(refreshCalls[0]).to.deep.equal({ includeHUDs: true, includeSessions: false });
+
+            // Failed read must NOT auto-ack or refresh
+            shouldFailRead = true;
+            await registeredHandlers.get('herdr-collie.peekAgentOutput')!('pane-peek-fail');
             expect(ackedAgents).to.deep.equal(['pane-peek-1', 'pane-peek-str']);
             expect(refreshCalls).to.have.lengthOf(2);
 
@@ -705,11 +722,7 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
             await registeredHandlers.get('herdr-collie.attachWorkspace')!('pane-other', true, 'Other', 'other-session', 'ws-3');
             expect(ackedAgents).to.deep.equal(['pane-peek-1', 'pane-peek-str', 'pane-attach-1']);
         } finally {
-            if (origCreateOutputChannel !== undefined) {
-                (mockVscode.window as any).createOutputChannel = origCreateOutputChannel;
-            } else {
-                delete (mockVscode.window as any).createOutputChannel;
-            }
+            peekProvider.dispose();
         }
     });
 
@@ -783,5 +796,590 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
         });
         await jumpPromise;
         expect(attachCalls).to.have.lengthOf(prevAttachLen);
+    });
+
+    it('focusHistoryBack, focusHistoryForward, and showFocusHistory enforce Restricted Mode, prune dead targets, guard programmatic navigation, and sync context keys', async () => {
+        const fakeContext = { subscriptions: [] } as any;
+        const focusHistory = new FocusHistory();
+        let activeSession = 'vscode';
+        let liveSnapshot: any = {
+            workspaces: [{ workspace_id: 'ws-1', label: 'api' }, { workspace_id: 'ws-2', label: 'web' }, { workspace_id: 'ws-3', label: 'docs' }],
+            agents: [
+                { pane_id: 'ws-1:p1', name: 'claude', agent_status: 'working', workspace_id: 'ws-1' },
+                { pane_id: 'ws-2:p1', name: 'codex', agent_status: 'idle', workspace_id: 'ws-2' },
+                { pane_id: 'ws-3:p1', name: 'gemini', agent_status: 'done', workspace_id: 'ws-3' }
+            ]
+        };
+
+        const attachCalls: any[] = [];
+        const programmaticStateDuringAttach: boolean[] = [];
+        let attachReturnValue: boolean = true;
+
+        const getLastContextValue = (key: string): boolean | undefined => {
+            const matches = mockState.executedCommands.filter(
+                c => c.command === 'setContext' && c.args[0] === key
+            );
+            return matches.length > 0 ? matches[matches.length - 1].args[1] : undefined;
+        };
+
+        registerSessionCommands(fakeContext, createMockCommandContext({
+            getActiveSidebarSession: () => activeSession,
+            getSocketClient: () => ({
+                isConnected: true,
+                getSnapshot: async () => liveSnapshot
+            } as any),
+            focusHistory,
+            openOrAttachTerminal: async (target: string, isAgent: boolean, label: string, session: string, wsId?: string, tabId?: string) => {
+                programmaticStateDuringAttach.push(focusHistory.isNavigatingProgrammatically(session));
+                attachCalls.push({ target, isAgent, label, session, wsId, tabId });
+                return attachReturnValue;
+            }
+        }));
+
+        const backHandler = registeredHandlers.get('herdr-collie.focusHistoryBack')!;
+        const forwardHandler = registeredHandlers.get('herdr-collie.focusHistoryForward')!;
+        const showHandler = registeredHandlers.get('herdr-collie.showFocusHistory')!;
+        expect(backHandler).to.be.a('function');
+        expect(forwardHandler).to.be.a('function');
+        expect(showHandler).to.be.a('function');
+
+        // 1. Restricted Mode blocks all Focus History commands
+        mockVscode.workspace.isTrusted = false;
+        mockState.workspaceTrustRequestResponse = false;
+        await backHandler();
+        await forwardHandler();
+        await showHandler();
+        expect(mockState.requestWorkspaceTrustCalls).to.have.lengthOf(3);
+        expect(attachCalls).to.be.empty;
+
+        // 2. Empty history shows informational messages and updates context keys to false
+        mockVscode.workspace.isTrusted = true;
+        await backHandler();
+        expect(mockState.lastInformationMessage?.message).to.equal('No previous focus target in history.');
+        await forwardHandler();
+        expect(mockState.lastInformationMessage?.message).to.equal('No forward focus target in history.');
+        await showHandler();
+        expect(mockState.lastInformationMessage?.message).to.equal('No focus history recorded for this session.');
+        expect(getLastContextValue('herdr-collie.canFocusBack')).to.equal(false);
+        expect(getLastContextValue('herdr-collie.canFocusForward')).to.equal(false);
+
+        // 3. Seed stack with a dead intermediate entry; Back skips/prunes dead entry, locks navigation, and updates context keys
+        focusHistory.recordCollieAttach({ sessionName: 'vscode', target: 'ws-1:p1', isAgent: true, displayLabel: 'claude [api]', workspaceId: 'ws-1' }, 1000);
+        focusHistory.recordCollieAttach({ sessionName: 'vscode', target: 'ws-1:pdead', isAgent: true, displayLabel: 'dead [api]', workspaceId: 'ws-1' }, 2000);
+        focusHistory.recordCollieAttach({ sessionName: 'vscode', target: 'ws-2:p1', isAgent: true, displayLabel: 'codex [web]', workspaceId: 'ws-2' }, 3000);
+        focusHistory.recordCollieAttach({ sessionName: 'vscode', target: 'ws-3:p1', isAgent: true, displayLabel: 'gemini [docs]', workspaceId: 'ws-3' }, 4000);
+        focusHistory.navigateToIndex('vscode', 2); // current: ws-2:p1
+
+        await backHandler();
+        expect(attachCalls).to.have.lengthOf(1);
+        expect(attachCalls[0]).to.deep.equal({
+            target: 'ws-1:p1',
+            isAgent: true,
+            label: 'claude [api]',
+            session: 'vscode',
+            wsId: 'ws-1',
+            tabId: undefined
+        });
+        expect(programmaticStateDuringAttach[0]).to.be.true;
+        expect(focusHistory.isNavigatingProgrammatically('vscode')).to.be.false;
+        expect(focusHistory.getEntries('vscode').map(e => e.target)).to.deep.equal(['ws-1:p1', 'ws-2:p1', 'ws-3:p1']);
+        expect(getLastContextValue('herdr-collie.canFocusBack')).to.equal(false);
+        expect(getLastContextValue('herdr-collie.canFocusForward')).to.equal(true);
+
+        // Echo suppression right after Back keeps forward stack intact
+        expect(focusHistory.observeSnapshotFocus({ sessionName: 'vscode', target: 'ws-1:p1', isAgent: true, displayLabel: 'claude [api]', workspaceId: 'ws-1' })).to.be.false;
+
+        // 4. Forward moves cleanly to ws-2:p1 then ws-3:p1
+        await forwardHandler();
+        expect(attachCalls[1].target).to.equal('ws-2:p1');
+        expect(getLastContextValue('herdr-collie.canFocusBack')).to.equal(true);
+        expect(getLastContextValue('herdr-collie.canFocusForward')).to.equal(true);
+
+        await forwardHandler();
+        expect(attachCalls[2].target).to.equal('ws-3:p1');
+        expect(getLastContextValue('herdr-collie.canFocusBack')).to.equal(true);
+        expect(getLastContextValue('herdr-collie.canFocusForward')).to.equal(false);
+
+        // 5. showFocusHistory displays newest-first with $(location) on current entry and jumps via navigateToIndex
+        let capturedQuickPickItems: any[] = [];
+        const origShowQuickPick = mockVscode.window.showQuickPick;
+        (mockVscode.window as any).showQuickPick = async (items: any[]) => {
+            capturedQuickPickItems = items;
+            // Pick oldest entry (last in newest-first QuickPick list: ws-1:p1)
+            return items[items.length - 1];
+        };
+        try {
+            await showHandler();
+        } finally {
+            mockVscode.window.showQuickPick = origShowQuickPick;
+        }
+        expect(capturedQuickPickItems).to.have.lengthOf(3);
+        expect(capturedQuickPickItems[0].label).to.include('$(location)');
+        expect(capturedQuickPickItems[0].label).to.include('gemini [docs]');
+        expect(capturedQuickPickItems[2].label).to.include('claude [api]');
+        expect(attachCalls[3].target).to.equal('ws-1:p1');
+        expect(programmaticStateDuringAttach[3]).to.be.true;
+        expect(focusHistory.isNavigatingProgrammatically('vscode')).to.be.false;
+        expect(getLastContextValue('herdr-collie.canFocusBack')).to.equal(false);
+        expect(getLastContextValue('herdr-collie.canFocusForward')).to.equal(true);
+
+        // 6. Session switch while awaiting getSnapshot aborts cleanly before attach
+        let resolveSnap: ((s: any) => void) | undefined;
+        let markSnapRequested: (() => void) | undefined;
+        const snapRequested = new Promise<void>(r => { markSnapRequested = r; });
+        registerSessionCommands(fakeContext, createMockCommandContext({
+            getActiveSidebarSession: () => activeSession,
+            getSocketClient: () => ({
+                isConnected: true,
+                getSnapshot: () => {
+                    markSnapRequested?.();
+                    return new Promise(r => { resolveSnap = r; });
+                }
+            } as any),
+            focusHistory,
+            openOrAttachTerminal: async (target: string, isAgent: boolean, label: string, session: string, wsId?: string, tabId?: string) => {
+                attachCalls.push({ target, isAgent, label, session, wsId, tabId });
+                return true;
+            }
+        }));
+
+        const prevAttachCount = attachCalls.length;
+        const raceForward = registeredHandlers.get('herdr-collie.focusHistoryForward')!();
+        await snapRequested;
+        activeSession = 'other-session';
+        resolveSnap?.(liveSnapshot);
+        await raceForward;
+        expect(attachCalls).to.have.lengthOf(prevAttachCount);
+        expect(focusHistory.isNavigatingProgrammatically('vscode')).to.be.false;
+
+        // 7. attach returning false releases programmatic lock without crashing
+        activeSession = 'vscode';
+        attachReturnValue = false;
+        registerSessionCommands(fakeContext, createMockCommandContext({
+            getActiveSidebarSession: () => activeSession,
+            getSocketClient: () => ({ isConnected: false } as any),
+            focusHistory,
+            openOrAttachTerminal: async () => attachReturnValue
+        }));
+        await registeredHandlers.get('herdr-collie.focusHistoryForward')!();
+        expect(focusHistory.isNavigatingProgrammatically('vscode')).to.be.false;
+    });
+
+    it('wires Peek action commands (refresh, changeLines, reply, approve, deny, acknowledge, focus) with URI fallback, dispatch routing, deferred refresh, and Restricted Mode guards', async () => {
+        const fakeContext = { subscriptions: [] } as any;
+        let activeSession = 'vscode';
+        let readCounter = 0;
+        const readLineArgs: string[] = [];
+
+        (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+            readCounter++;
+            const linesIdx = args.indexOf('--lines');
+            if (linesIdx >= 0) {
+                readLineArgs.push(args[linesIdx + 1]);
+            }
+            const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+            callback?.(null, `peek output #${readCounter}`, '');
+            return {} as any;
+        };
+
+        const peekProvider = new AgentPeekProvider();
+        mockVscode.workspace.registerTextDocumentContentProvider('herdr-peek', peekProvider);
+        const focusHistory = new FocusHistory();
+
+        const keyActionCalls: Array<{ agentId: string; keys: string[]; sessionName?: string }> = [];
+        const replyInputCalls: Array<{ agentId: string; text: string; keys?: string[]; sessionName?: string }> = [];
+        const promptCalls: Array<{ agentId: string; prompt: string; cwd?: string; sessionName?: string }> = [];
+        const ackedAgents: string[] = [];
+        const refreshCalls: any[] = [];
+        const attachCalls: any[] = [];
+        const errorMessages: string[] = [];
+        let dispatchSuccess = true;
+        let enrichedAgents: any[] = [
+            {
+                id: 'w1:p1',
+                name: 'claude',
+                status: 'blocked',
+                statusType: 'blocked',
+                statusIcon: '🔴',
+                isWorking: false,
+                isBlocked: true,
+                blockedKind: 'permission',
+                workspaceId: 'w1',
+                workspaceLabel: 'auth',
+                workspaceCwd: '/repo/auth',
+                unacknowledged: true,
+                unacknowledgedReason: 'done'
+            }
+        ];
+
+        const origShowError = mockVscode.window.showErrorMessage;
+        const origShowQuickPick = mockVscode.window.showQuickPick;
+        (mockVscode.window as any).showErrorMessage = async (msg: string, ...items: any[]) => {
+            errorMessages.push(msg);
+            return await origShowError(msg, ...items);
+        };
+
+        try {
+            registerSessionCommands(fakeContext, createMockCommandContext({
+                getActiveSidebarSession: () => activeSession,
+                refreshAllProviders: (opts?: any) => { refreshCalls.push(opts); },
+                agentPeekProvider: peekProvider,
+                focusHistory,
+                openOrAttachTerminal: async (target: string, isAgent: boolean, displayLabel: string, targetSession: string, targetWorkspaceId?: string) => {
+                    attachCalls.push({ target, isAgent, displayLabel, targetSession, targetWorkspaceId });
+                    focusHistory.recordCollieAttach({
+                        sessionName: targetSession,
+                        target,
+                        isAgent,
+                        displayLabel,
+                        workspaceId: targetWorkspaceId
+                    });
+                    return true;
+                },
+                agentHUD: {
+                    acknowledgeAgent: (id: string) => {
+                        ackedAgents.push(id);
+                        enrichedAgents = enrichedAgents.map(a => a.id === id ? { ...a, unacknowledged: false } : a);
+                        return true;
+                    },
+                    acknowledgeWorkspace: () => false,
+                    acknowledgeAllAgents: () => false,
+                    jumpToNextAttention: async () => undefined,
+                    getUnacknowledgedAgents: () => [],
+                    getLatestEnrichedAgents: () => enrichedAgents,
+                    sendKeyActionToAgent: async (agentId: string, keys: string[], sessionName?: string) => {
+                        keyActionCalls.push({ agentId, keys, sessionName });
+                        return dispatchSuccess;
+                    },
+                    sendReplyInputToAgent: async (agentId: string, text: string, keys?: string[], sessionName?: string) => {
+                        replyInputCalls.push({ agentId, text, keys, sessionName });
+                        return dispatchSuccess;
+                    },
+                    sendPromptToAgentPublic: async (agentId: string, prompt: string, cwd?: string, sessionName?: string) => {
+                        promptCalls.push({ agentId, prompt, cwd, sessionName });
+                        return dispatchSuccess;
+                    }
+                } as any
+            }));
+
+            peekProvider.syncAgentMetadata('vscode', enrichedAgents);
+            await peekProvider.openPeek('w1:p1', 'vscode', 50);
+            const canonicalUri = buildAgentPeekUri('vscode', 'w1:p1');
+
+            const scheduledRefreshCalls: Array<{ uri: string; delayMs?: number }> = [];
+            const origScheduleDeferred = peekProvider.scheduleDeferredRefresh.bind(peekProvider);
+            peekProvider.scheduleDeferredRefresh = (uri: any, delayMs?: number) => {
+                scheduledRefreshCalls.push({ uri: uri.toString(), delayMs });
+                origScheduleDeferred(uri, 10);
+            };
+
+            const refreshCmd = registeredHandlers.get('herdr-collie.refreshPeekOutput')!;
+            const linesCmd = registeredHandlers.get('herdr-collie.changePeekLines')!;
+            const replyCmd = registeredHandlers.get('herdr-collie.replyFromPeek')!;
+            const approveCmd = registeredHandlers.get('herdr-collie.approveFromPeek')!;
+            const denyCmd = registeredHandlers.get('herdr-collie.denyFromPeek')!;
+            const ackCmd = registeredHandlers.get('herdr-collie.acknowledgeFromPeek')!;
+            const focusCmd = registeredHandlers.get('herdr-collie.focusFromPeek')!;
+
+            // 1. Restricted Mode guards all Peek action commands
+            mockVscode.workspace.isTrusted = false;
+            mockState.workspaceTrustRequestResponse = false;
+            await refreshCmd(canonicalUri);
+            await linesCmd(canonicalUri, 200);
+            await replyCmd(canonicalUri);
+            await approveCmd(canonicalUri);
+            await denyCmd(canonicalUri);
+            await ackCmd(canonicalUri);
+            await focusCmd(canonicalUri);
+            expect(mockState.requestWorkspaceTrustCalls).to.have.lengthOf(7);
+            expect(keyActionCalls).to.be.empty;
+
+            // 2. Refresh & ChangeLines (both explicit CodeLens arg and QuickPick via activeTextEditor fallback)
+            mockVscode.workspace.isTrusted = true;
+            // activeTextEditor was set by showTextDocument during openPeek
+            await refreshCmd();
+            expect(readLineArgs).to.deep.equal(['50', '50']);
+
+            await linesCmd(canonicalUri, 200);
+            expect(peekProvider.getCachedState(canonicalUri as any)?.lines).to.equal(200);
+            expect(readLineArgs).to.deep.equal(['50', '50', '200']);
+
+            let quickPickSeenItems: any[] = [];
+            (mockVscode.window as any).showQuickPick = async (items: any[]) => {
+                quickPickSeenItems = items;
+                return items.find(i => i.lines === 500);
+            };
+            await linesCmd(); // undefined args -> activeTextEditor fallback + QuickPick
+            expect(quickPickSeenItems.map(i => i.lines)).to.deep.equal([50, 200, 500]);
+            expect(quickPickSeenItems.find(i => i.lines === 200)?.description).to.equal('Current');
+            expect(peekProvider.getCachedState(canonicalUri as any)?.lines).to.equal(500);
+            mockVscode.window.showQuickPick = origShowQuickPick;
+
+            // 3. replyFromPeek routes blocked agent via sendReplyInputToAgent & schedules 400ms deferred refresh
+            mockState.inputBoxResponse = 'yes, run tests';
+            await replyCmd();
+            expect(replyInputCalls).to.deep.equal([
+                { agentId: 'w1:p1', text: 'yes, run tests', keys: ['enter'], sessionName: 'vscode' }
+            ]);
+            expect(promptCalls).to.be.empty;
+            expect(scheduledRefreshCalls).to.deep.equal([{ uri: canonicalUri.toString(), delayMs: 400 }]);
+
+            // 4. replyFromPeek routes non-blocked agent via sendPromptToAgentPublic
+            enrichedAgents = [{
+                ...enrichedAgents[0],
+                status: 'working',
+                statusType: 'working',
+                isWorking: true,
+                isBlocked: false,
+                blockedKind: undefined
+            }];
+            peekProvider.syncAgentMetadata('vscode', enrichedAgents);
+            mockState.inputBoxResponse = 'summarize changes';
+            await replyCmd(canonicalUri.toString()); // Also verifies string URI argument resolution
+            expect(promptCalls).to.deep.equal([
+                { agentId: 'w1:p1', prompt: 'summarize changes', cwd: '/repo/auth', sessionName: 'vscode' }
+            ]);
+
+            // 5. approveFromPeek & denyFromPeek send ['y','enter'] and ['n','enter']
+            await approveCmd(canonicalUri);
+            await denyCmd(canonicalUri);
+            expect(keyActionCalls).to.deep.equal([
+                { agentId: 'w1:p1', keys: ['y', 'enter'], sessionName: 'vscode' },
+                { agentId: 'w1:p1', keys: ['n', 'enter'], sessionName: 'vscode' }
+            ]);
+
+            // 6. Never report false success on false return, and do not schedule deferred refresh on failure
+            dispatchSuccess = false;
+            const deferredCountBeforeFailure = scheduledRefreshCalls.length;
+            await approveCmd(canonicalUri);
+            await replyCmd(canonicalUri);
+            expect(errorMessages.length).to.be.greaterThanOrEqual(2);
+            expect(scheduledRefreshCalls).to.have.lengthOf(deferredCountBeforeFailure);
+            dispatchSuccess = true;
+
+            // 7. acknowledgeFromPeek updates HUD in active session & shows info on cross-session
+            await ackCmd(canonicalUri);
+            expect(ackedAgents).to.deep.equal(['w1:p1']);
+            expect(refreshCalls.length).to.be.greaterThanOrEqual(1);
+            expect(
+                peekProvider.provideCodeLenses({ uri: canonicalUri } as any).map(l => l.command?.command)
+            ).to.not.include('herdr-collie.acknowledgeFromPeek');
+
+            const crossSessionUri = buildAgentPeekUri('other-session', 'w9:p1');
+            await ackCmd(crossSessionUri);
+            expect(ackedAgents).to.deep.equal(['w1:p1']); // unchanged
+            expect(mockState.lastInformationMessage?.message).to.include('other-session');
+
+            // 8. focusFromPeek delegates to openOrAttachTerminal so FocusHistory records it
+            await focusCmd(canonicalUri);
+            expect(attachCalls).to.deep.equal([
+                {
+                    target: 'w1:p1',
+                    isAgent: true,
+                    displayLabel: 'claude [auth]',
+                    targetSession: 'vscode',
+                    targetWorkspaceId: 'w1'
+                }
+            ]);
+            expect(focusHistory.getEntries('vscode').map(e => e.target)).to.deep.equal(['w1:p1']);
+        } finally {
+            mockVscode.window.showErrorMessage = origShowError;
+            mockVscode.window.showQuickPick = origShowQuickPick;
+            peekProvider.dispose();
+        }
+    });
+
+    it('handles missing optional FocusHistory / AgentPeekProvider cleanly in isolated CommandContext', async () => {
+        const fakeContext = { subscriptions: [] } as any;
+        registerSessionCommands(fakeContext, createMockCommandContext());
+
+        await registeredHandlers.get('herdr-collie.focusHistoryBack')!();
+        await registeredHandlers.get('herdr-collie.focusHistoryForward')!();
+        await registeredHandlers.get('herdr-collie.showFocusHistory')!();
+        await registeredHandlers.get('herdr-collie.refreshPeekOutput')!(buildAgentPeekUri('vscode', 'w1:p1'));
+        await registeredHandlers.get('herdr-collie.changePeekLines')!(buildAgentPeekUri('vscode', 'w1:p1'), 200);
+        await registeredHandlers.get('herdr-collie.acknowledgeFromPeek')!(buildAgentPeekUri('vscode', 'w1:p1'));
+        await registeredHandlers.get('herdr-collie.focusFromPeek')!(buildAgentPeekUri('vscode', 'w1:p1'));
+    });
+
+    it('recordNonProgrammaticCollieAttach cancels pending FocusHistoryCoordinator debounce before recording so stale snapshots cannot clobber new attaches', async () => {
+        const focusHistory = new FocusHistory();
+        const coordinator = new FocusHistoryCoordinator(focusHistory, 25);
+        let contextSynced = 0;
+
+        try {
+            // Seed initial focus and schedule a stale snapshot debounce for ws-old:p1
+            focusHistory.recordCollieAttach({
+                sessionName: 'vscode',
+                target: 'ws-old:p1',
+                isAgent: true,
+                displayLabel: 'claude [old]',
+                workspaceId: 'ws-old'
+            }, 1000);
+            coordinator.scheduleSnapshot(
+                {
+                    focused_workspace_id: 'ws-other',
+                    focused_pane_id: 'ws-other:p1',
+                    workspaces: [{ workspace_id: 'ws-other', label: 'other' }]
+                },
+                [
+                    {
+                        id: 'ws-other:p1',
+                        name: 'codex',
+                        status: 'working',
+                        statusType: 'working',
+                        statusIcon: '🟢',
+                        isWorking: true,
+                        isBlocked: false,
+                        workspaceId: 'ws-other',
+                        workspaceLabel: 'other'
+                    }
+                ],
+                'vscode'
+            );
+            expect(coordinator.hasPending('vscode')).to.be.true;
+
+            // User clicks workspace ws-new in Collie sidebar -> must cancel pending ws-other:p1 timer
+            const recorded = recordNonProgrammaticCollieAttach({
+                focusHistory,
+                focusHistoryCoordinator: coordinator,
+                target: 'ws-new',
+                isAgent: false,
+                displayLabel: 'new',
+                targetSession: 'vscode',
+                activeSidebarSession: 'vscode',
+                onRecordedActiveSession: () => { contextSynced++; }
+            });
+            expect(recorded).to.be.true;
+            expect(contextSynced).to.equal(1);
+            expect(coordinator.hasPending('vscode')).to.be.false;
+
+            // Wait past the 25ms settle window -> stale ws-other:p1 must NOT have fired onto ws-new
+            await new Promise(resolve => setTimeout(resolve, 60));
+            const entries = focusHistory.getEntries('vscode');
+            expect(entries.map(e => e.target)).to.deep.equal(['ws-old:p1', 'ws-new']);
+            expect(entries[1].coalescedFromWorkspaceId).to.equal('ws-new');
+        } finally {
+            coordinator.dispose();
+        }
+    });
+
+    it('peekAgentOutput rejects traversal/bare-% targets, falls back on snapshot rejection, and focus history reconciles shifted indices and aborted attaches', async () => {
+        const fakeContext = { subscriptions: [] } as any;
+        const focusHistory = new FocusHistory();
+        let attachShouldSucceed = false;
+        const attachCalls: any[] = [];
+        let markQuickPickOpened: (() => void) | undefined;
+        const quickPickOpened = new Promise<void>((resolve) => { markQuickPickOpened = resolve; });
+        let resolveQuickPick: ((val: any) => void) | undefined;
+
+        const origShowQuickPick = mockVscode.window.showQuickPick;
+        const peekProviderCalls: string[] = [];
+
+        focusHistory.recordCollieAttach({
+            sessionName: 'vscode',
+            target: 'ws-1:p1',
+            isAgent: true,
+            displayLabel: 'Worker 1',
+            workspaceId: 'ws-1'
+        }, 100);
+        focusHistory.recordCollieAttach({
+            sessionName: 'vscode',
+            target: 'ws-2:p1',
+            isAgent: true,
+            displayLabel: 'Worker 2',
+            workspaceId: 'ws-2'
+        }, 200);
+        focusHistory.recordCollieAttach({
+            sessionName: 'vscode',
+            target: 'ws-3:p1',
+            isAgent: true,
+            displayLabel: 'Worker 3',
+            workspaceId: 'ws-3'
+        }, 300);
+
+        registerSessionCommands(fakeContext, createMockCommandContext({
+            getSocketClient: () => ({
+                isConnected: true,
+                getSnapshot: async () => { throw new Error('snapshot error'); }
+            } as any),
+            openOrAttachTerminal: async (...args: any[]) => {
+                attachCalls.push(args);
+                return attachShouldSucceed;
+            },
+            agentHUD: {
+                acknowledgeAgent: () => true,
+                acknowledgeWorkspace: () => true,
+                acknowledgeAllAgents: () => true,
+                jumpToNextAttention: async () => undefined,
+                getUnacknowledgedAgents: () => [],
+                getLatestEnrichedAgents: () => [
+                    {
+                        id: 'ws-1:p1',
+                        name: 'Fallback Agent',
+                        status: 'idle',
+                        statusType: 'idle',
+                        statusIcon: '🟡',
+                        isWorking: false,
+                        isBlocked: false
+                    } as any
+                ]
+            } as any,
+            focusHistory,
+            agentPeekProvider: {
+                openPeek: async (id: string) => { peekProviderCalls.push(id); return true; },
+                refreshPeek: async () => true,
+                setPeekLines: async () => true,
+                getCachedState: () => undefined,
+                syncAgentMetadata: () => {},
+                scheduleDeferredRefresh: () => {}
+            } as any
+        }));
+
+        try {
+            // 1. peekAgentOutput rejects traversal and bare-% IDs without invoking openPeek
+            await registeredHandlers.get('herdr-collie.peekAgentOutput')!('../evil');
+            await registeredHandlers.get('herdr-collie.peekAgentOutput')!('agent%1');
+            expect(peekProviderCalls).to.be.empty;
+
+            // 2. peekAgentOutput recovers via getLatestEnrichedAgents when getSnapshot rejects
+            await registeredHandlers.get('herdr-collie.peekAgentOutput')!();
+            expect(peekProviderCalls).to.deep.equal(['ws-1:p1']);
+
+            // 3. focusHistoryBack rolls back cursor when openOrAttachTerminal returns false
+            attachShouldSucceed = false;
+            expect(focusHistory.getSummary('vscode').cursor).to.equal(2);
+            await registeredHandlers.get('herdr-collie.focusHistoryBack')!();
+            expect(attachCalls).to.have.lengthOf(1);
+            expect(focusHistory.getSummary('vscode').cursor).to.equal(2);
+            expect(focusHistory.isNavigatingProgrammatically('vscode')).to.be.false;
+
+            // 4. showFocusHistory reconciles target identity when stack shifts while QuickPick is open
+            attachShouldSucceed = true;
+            (mockVscode.window as any).showQuickPick = (items: any[]) => {
+                const worker1Item = items.find((item) => item.entrySnapshot?.target === 'ws-1:p1');
+                markQuickPickOpened?.();
+                return new Promise((resolve) => { resolveQuickPick = () => resolve(worker1Item); });
+            };
+            const showPromise = registeredHandlers.get('herdr-collie.showFocusHistory')!();
+            await quickPickOpened;
+
+            // Mutate stack while QuickPick is open (push ws-4:p1 after Back moves cursor from 2 -> 1, truncating ws-3:p1 and shifting indices)
+            focusHistory.navigate('back', 'vscode');
+            focusHistory.recordCollieAttach({
+                sessionName: 'vscode',
+                target: 'ws-4:p1',
+                isAgent: true,
+                displayLabel: 'Worker 4',
+                workspaceId: 'ws-4'
+            }, 400);
+
+            resolveQuickPick?.(undefined);
+            await showPromise;
+            expect(attachCalls[attachCalls.length - 1][0]).to.equal('ws-1:p1');
+            expect(focusHistory.getSummary('vscode').cursor).to.equal(0);
+        } finally {
+            (mockVscode.window as any).showQuickPick = origShowQuickPick;
+        }
     });
 });
