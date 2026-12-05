@@ -4,6 +4,7 @@ dist/
 
 # Dependencies
 node_modules/
+.pnpm-store/
 
 # VS Code test directory
 .vscode-test/
