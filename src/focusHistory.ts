@@ -371,13 +371,18 @@ export class FocusHistory {
         }
 
         const current = stack.entries[stack.cursor];
-        if (this.tryCoalesceWorkspaceEntry(stack, current, normalized, nowMs)) {
+        const coalesceOutcome = this.tryCoalesceWorkspaceEntry(stack, current, normalized, nowMs);
+        if (coalesceOutcome === 'upgraded') {
             return true;
+        }
+        if (coalesceOutcome === 'collapsed') {
+            return false;
         }
 
         // Initial shell-pane settle for an untabbed workspace attach enriches tabId without duplicating.
         if (
             current
+            && stack.cursor === stack.entries.length - 1
             && !current.isAgent
             && !current.tabId
             && !normalized.isAgent
@@ -389,6 +394,7 @@ export class FocusHistory {
                 current.tabId = normalized.tabId;
             }
             enrichEntryMetadata(current, normalized);
+            this.collapseDuplicateTopEntry(stack);
             return false;
         }
 
@@ -612,7 +618,7 @@ export class FocusHistory {
         current: FocusHistoryEntry | undefined,
         incoming: FocusHistoryTarget,
         nowMs: number
-    ): boolean {
+    ): 'none' | 'upgraded' | 'collapsed' {
         if (
             !current
             || stack.cursor !== stack.entries.length - 1
@@ -620,15 +626,15 @@ export class FocusHistory {
             || !current.coalescedFromWorkspaceId
             || !incoming.isAgent
         ) {
-            return false;
+            return 'none';
         }
         const elapsed = nowMs - current.recordedAt;
         if (elapsed < 0 || elapsed > WORKSPACE_AFFINITY_MS) {
-            return false;
+            return 'none';
         }
         const incomingWorkspaceId = incoming.workspaceId || inferWorkspaceIdFromTarget(incoming.target);
         if (incomingWorkspaceId !== current.coalescedFromWorkspaceId) {
-            return false;
+            return 'none';
         }
 
         stack.entries[stack.cursor] = {
@@ -641,6 +647,24 @@ export class FocusHistory {
             source: current.source,
             coalescedFromWorkspaceId: current.coalescedFromWorkspaceId
         };
+        return this.collapseDuplicateTopEntry(stack) ? 'collapsed' : 'upgraded';
+    }
+
+    private collapseDuplicateTopEntry(stack: SessionStackState): boolean {
+        if (stack.cursor <= 0 || stack.cursor !== stack.entries.length - 1) {
+            return false;
+        }
+        const top = stack.entries[stack.cursor];
+        const prev = stack.entries[stack.cursor - 1];
+        if (!isSameFocusTarget(prev, top)) {
+            return false;
+        }
+        enrichEntryMetadata(prev, top);
+        if (!prev.coalescedFromWorkspaceId && top.coalescedFromWorkspaceId) {
+            prev.coalescedFromWorkspaceId = top.coalescedFromWorkspaceId;
+        }
+        stack.entries.pop();
+        stack.cursor = stack.entries.length - 1;
         return true;
     }
 
