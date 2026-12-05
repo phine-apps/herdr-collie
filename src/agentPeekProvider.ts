@@ -34,7 +34,7 @@ export interface AgentPeekProviderOptions {
 const SEPARATOR_LINE = '-'.repeat(80);
 const DEFAULT_DEFERRED_REFRESH_MS = 400;
 
-function isSafePeekTargetId(id: unknown): id is string {
+export function isSafePeekTargetId(id: unknown): id is string {
     if (!isSafeCliTargetId(id)) {
         return false;
     }
@@ -47,7 +47,7 @@ function isSafePeekTargetId(id: unknown): id is string {
         && !trimmed.includes('..')
         && !trimmed.includes('/')
         && !trimmed.includes('\\')
-        && !/%[0-9a-fA-F]{2}/.test(trimmed);
+        && !trimmed.includes('%');
 }
 
 function normalizePeekLineCount(lines?: number, fallback: PeekLineCount = 50): PeekLineCount {
@@ -229,6 +229,7 @@ export class AgentPeekProvider implements vscode.TextDocumentContentProvider, vs
         const key = uri.toString();
         const { state, seq } = this.prepareFetchState(uri, trimmedSession, agentId, lines);
 
+        const wasPreviouslyOpened = this.openedKeys.has(key);
         const ok = await this.fetchAndApplyOutput(uri, state, seq);
         if (this.isDisposed) {
             return false;
@@ -240,12 +241,20 @@ export class AgentPeekProvider implements vscode.TextDocumentContentProvider, vs
         }
 
         if (ok && current.fetchSeq === seq) {
-            const doc = await vscode.workspace.openTextDocument(uri);
-            if (this.isDisposed || !this.states.has(key)) {
-                return false;
+            try {
+                const doc = await vscode.workspace.openTextDocument(uri);
+                if (this.isDisposed || !this.states.has(key)) {
+                    return false;
+                }
+                await vscode.window.showTextDocument(doc, { preview: true, preserveFocus: false });
+                this.openedKeys.add(key);
+                return true;
+            } catch (err) {
+                if (!wasPreviouslyOpened) {
+                    this.states.delete(key);
+                }
+                throw err;
             }
-            await vscode.window.showTextDocument(doc, { preview: true, preserveFocus: false });
-            return true;
         }
 
         if (!ok && current.fetchSeq === seq && this.openedKeys.has(key)) {
@@ -438,8 +447,9 @@ export class AgentPeekProvider implements vscode.TextDocumentContentProvider, vs
 
         const cleanName = sanitizeSingleLine(agent?.name);
         const headerTarget = cleanName && cleanName !== agentId ? `${cleanName} (${agentId})` : agentId;
+        const cleanWorkspaceId = sanitizeSingleLine(agent?.workspaceId);
         const wsLabel = sanitizeSingleLine(agent?.workspaceLabel)
-            || (agent?.workspaceId ? l10n.t('Workspace {0}', agent.workspaceId) : l10n.t('Unknown'));
+            || (cleanWorkspaceId ? l10n.t('Workspace {0}', cleanWorkspaceId) : l10n.t('Unknown'));
         const statusText = formatPeekStatus(agent);
         const updatedText = fetchedAt > 0 ? new Date(fetchedAt).toLocaleTimeString() : l10n.t('Pending');
         const messageText = sanitizeSingleLine(agent?.statusMessage);
@@ -590,7 +600,6 @@ export class AgentPeekProvider implements vscode.TextDocumentContentProvider, vs
                     current.errorMessage = undefined;
                     current.rawOutput = stripTerminalControlSequences(stdout || '');
                     current.fetchedAt = this.now();
-                    this.openedKeys.add(key);
                     this._onDidChange.fire(uri);
                     this._onDidChangeCodeLenses.fire();
                     resolve(true);

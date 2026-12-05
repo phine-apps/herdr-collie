@@ -131,25 +131,26 @@ describe('Keybindings & Command Configuration in package.json', () => {
 
         // view/title on herdr-collie.agents (preserving acknowledgeAllAgents at navigation@3)
         const viewTitle = menus['view/title'] || [];
-        const ackAll = viewTitle.find((m: any) => m.command === 'herdr-collie.acknowledgeAllAgents');
-        const backTitle = viewTitle.find((m: any) => m.command === 'herdr-collie.focusHistoryBack');
-        const forwardTitle = viewTitle.find((m: any) => m.command === 'herdr-collie.focusHistoryForward');
-        const showHistoryTitle = viewTitle.find((m: any) => m.command === 'herdr-collie.showFocusHistory');
+        const ackAllMatches = viewTitle.filter((m: any) => m.command === 'herdr-collie.acknowledgeAllAgents');
+        const backMatches = viewTitle.filter((m: any) => m.command === 'herdr-collie.focusHistoryBack');
+        const forwardMatches = viewTitle.filter((m: any) => m.command === 'herdr-collie.focusHistoryForward');
+        const showHistoryMatches = viewTitle.filter((m: any) => m.command === 'herdr-collie.showFocusHistory');
 
-        expect(ackAll?.when).to.equal('view == herdr-collie.agents');
-        expect(ackAll?.group).to.equal('navigation@3');
+        expect(ackAllMatches).to.have.lengthOf(1);
+        expect(ackAllMatches[0].when).to.equal('view == herdr-collie.agents');
+        expect(ackAllMatches[0].group).to.equal('navigation@3');
 
-        expect(backTitle).to.exist;
-        expect(backTitle.group).to.equal('navigation@4');
-        expect(backTitle.when).to.equal('view == herdr-collie.agents && herdr-collie.canFocusBack');
+        expect(backMatches).to.have.lengthOf(1);
+        expect(backMatches[0].group).to.equal('navigation@4');
+        expect(backMatches[0].when).to.equal('view == herdr-collie.agents && herdr-collie.canFocusBack');
 
-        expect(forwardTitle).to.exist;
-        expect(forwardTitle.group).to.equal('navigation@5');
-        expect(forwardTitle.when).to.equal('view == herdr-collie.agents && herdr-collie.canFocusForward');
+        expect(forwardMatches).to.have.lengthOf(1);
+        expect(forwardMatches[0].group).to.equal('navigation@5');
+        expect(forwardMatches[0].when).to.equal('view == herdr-collie.agents && herdr-collie.canFocusForward');
 
-        expect(showHistoryTitle).to.exist;
-        expect(showHistoryTitle.group).to.equal('1_actions@1');
-        expect(showHistoryTitle.when).to.equal('view == herdr-collie.agents');
+        expect(showHistoryMatches).to.have.lengthOf(1);
+        expect(showHistoryMatches[0].group).to.equal('1_actions@1');
+        expect(showHistoryMatches[0].when).to.equal('view == herdr-collie.agents');
 
         // editor/title for herdr-peek virtual documents
         const editorTitle = menus['editor/title'] || [];
@@ -160,10 +161,10 @@ describe('Keybindings & Command Configuration in package.json', () => {
             { command: 'herdr-collie.focusFromPeek', group: 'navigation@4' }
         ];
         for (const item of expectedEditorTitle) {
-            const entry = editorTitle.find((m: any) => m.command === item.command);
-            expect(entry, `Missing editor/title entry for ${item.command}`).to.exist;
-            expect(entry.group).to.equal(item.group);
-            expect(entry.when).to.equal('resourceScheme == herdr-peek');
+            const matches = editorTitle.filter((m: any) => m.command === item.command);
+            expect(matches, `Expected unique editor/title entry for ${item.command}`).to.have.lengthOf(1);
+            expect(matches[0].group).to.equal(item.group);
+            expect(matches[0].when).to.equal('resourceScheme == herdr-peek');
         }
 
         // commandPalette scoping
@@ -174,9 +175,9 @@ describe('Keybindings & Command Configuration in package.json', () => {
             'herdr-collie.showFocusHistory'
         ];
         for (const cmd of unscopedFocusCmds) {
-            const entry = palette.find((m: any) => m.command === cmd);
-            expect(entry, `Missing commandPalette entry for ${cmd}`).to.exist;
-            expect(entry.when, `${cmd} should be unscoped in commandPalette`).to.be.undefined;
+            const matches = palette.filter((m: any) => m.command === cmd);
+            expect(matches, `Expected unique commandPalette entry for ${cmd}`).to.have.lengthOf(1);
+            expect(matches[0].when, `${cmd} should be unscoped in commandPalette`).to.be.undefined;
         }
 
         const peekScopedCmds = [
@@ -189,9 +190,9 @@ describe('Keybindings & Command Configuration in package.json', () => {
             'herdr-collie.focusFromPeek'
         ];
         for (const cmd of peekScopedCmds) {
-            const entry = palette.find((m: any) => m.command === cmd);
-            expect(entry, `Missing commandPalette entry for ${cmd}`).to.exist;
-            expect(entry.when, `${cmd} must be scoped to resourceScheme == herdr-peek`).to.equal('resourceScheme == herdr-peek');
+            const matches = palette.filter((m: any) => m.command === cmd);
+            expect(matches, `Expected unique commandPalette entry for ${cmd}`).to.have.lengthOf(1);
+            expect(matches[0].when, `${cmd} must be scoped to resourceScheme == herdr-peek`).to.equal('resourceScheme == herdr-peek');
         }
     });
 });

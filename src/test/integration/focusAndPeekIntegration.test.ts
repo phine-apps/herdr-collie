@@ -93,6 +93,7 @@ describe('Focus History & Actionable Peek End-to-End Integration Tests', functio
     let subscribedAt = 0;
 
     let originalRegisterCommand: any;
+    let patchedRegisterCommand = false;
     let originalExecFile: any;
     let registeredHandlers = new Map<string, (...args: any[]) => any>();
 
@@ -116,6 +117,7 @@ describe('Focus History & Actionable Peek End-to-End Integration Tests', functio
         registeredHandlers = new Map();
 
         originalRegisterCommand = (mockVscode.commands as any).registerCommand;
+        patchedRegisterCommand = true;
         (mockVscode.commands as any).registerCommand = (commandId: string, handler: (...args: any[]) => any) => {
             registeredHandlers.set(commandId, handler);
             return { dispose: () => registeredHandlers.delete(commandId) };
@@ -161,17 +163,29 @@ describe('Focus History & Actionable Peek End-to-End Integration Tests', functio
             });
         });
 
-        mockServer.once('error', (err) => done(err));
-        mockServer.listen(tempSockPath, () => done());
+        mockServer.once('error', onStartupError);
+        mockServer.listen(tempSockPath, () => {
+            mockServer?.off('error', onStartupError);
+            done();
+        });
+
+        function onStartupError(err: Error) {
+            done(err);
+        }
     });
 
     afterEach(async () => {
-        if (originalRegisterCommand !== undefined) {
-            (mockVscode.commands as any).registerCommand = originalRegisterCommand;
-        } else {
-            delete (mockVscode.commands as any).registerCommand;
+        if (patchedRegisterCommand) {
+            patchedRegisterCommand = false;
+            if (originalRegisterCommand !== undefined) {
+                (mockVscode.commands as any).registerCommand = originalRegisterCommand;
+            } else if (mockVscode.commands) {
+                delete (mockVscode.commands as any).registerCommand;
+            }
         }
-        (cp as any).execFile = originalExecFile;
+        if (originalExecFile !== undefined) {
+            (cp as any).execFile = originalExecFile;
+        }
 
         while (createdSubscriptions.length > 0) {
             try { createdSubscriptions.pop()!.dispose(); } catch {}
@@ -410,11 +424,11 @@ describe('Focus History & Actionable Peek End-to-End Integration Tests', functio
         try {
             client.connect();
 
-            // Wait for initial connect refresh + events.subscribe 30ms refresh to settle cleanly
+            // Wait for initial connect refresh and events.subscribe ack cleanly
             await waitFor(
                 () => client.isConnected
                     && subscribedAt > 0
-                    && snapshotEvents.some((ts) => ts - subscribedAt >= 20)
+                    && snapshotEvents.length >= 1
             );
 
             expect(focusHistory.getEntries(sessionName)).to.be.empty;
@@ -618,7 +632,7 @@ describe('Focus History & Actionable Peek End-to-End Integration Tests', functio
             await waitFor(
                 () => client.isConnected
                     && subscribedAt > 0
-                    && snapshotEvents.some((ts) => ts - subscribedAt >= 20)
+                    && snapshotEvents.length >= 1
             );
 
             // 1. Open Peek via registered command -> canonical URI + stripped ANSI output

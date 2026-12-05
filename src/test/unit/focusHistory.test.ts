@@ -703,5 +703,58 @@ describe('FocusHistory Unit Tests', () => {
             await new Promise(resolve => setTimeout(resolve, 80));
             expect(history.getEntries('vscode')).to.deep.equal([]);
         });
+
+        it('abortProgrammaticNavigation rolls back cursor without setting echo window when token matches latest, and preserves newer token on supersede', () => {
+            history.recordCollieAttach({
+                sessionName: 'vscode',
+                target: 'ws-1:p1',
+                isAgent: true,
+                displayLabel: 'Worker 1',
+                workspaceId: 'ws-1'
+            }, 100);
+            history.recordCollieAttach({
+                sessionName: 'vscode',
+                target: 'ws-2:p1',
+                isAgent: true,
+                displayLabel: 'Worker 2',
+                workspaceId: 'ws-2'
+            }, 200);
+
+            const anchor = history.getEntries('vscode')[1];
+            const entry = history.navigate('back', 'vscode');
+            expect(entry?.target).to.equal('ws-1:p1');
+            expect(history.getSummary('vscode').cursor).to.equal(0);
+
+            // Single failure aborts with matching token -> cursor restores to ws-2:p1 and NO 800ms echo window blocks future snapshot
+            const token1 = history.beginProgrammaticNavigation('vscode', entry!, 300);
+            expect(history.abortProgrammaticNavigation('vscode', token1, anchor)).to.be.true;
+            expect(history.getSummary('vscode').cursor).to.equal(1);
+            expect(history.isNavigatingProgrammatically('vscode')).to.be.false;
+
+            // Echo suppression should NOT be active for ws-1:p1 -> genuine snapshot switch right after must record normally
+            const recordedAfterAbort = history.observeSnapshotFocus({
+                sessionName: 'vscode',
+                target: 'ws-1:p1',
+                isAgent: true,
+                displayLabel: 'Worker 1',
+                workspaceId: 'ws-1'
+            }, 350);
+            expect(recordedAfterAbort).to.be.true;
+            expect(history.getEntries('vscode')).to.have.lengthOf(3);
+
+            // Superseded double-navigation: tokenA loses to newer tokenB, so aborting tokenA does NOT revert tokenB's cursor
+            const anchorB = history.getEntries('vscode')[2];
+            const targetA = history.navigate('back', 'vscode')!;
+            const tokenA = history.beginProgrammaticNavigation('vscode', targetA, 400);
+            const targetB = history.navigate('back', 'vscode')!;
+            const tokenB = history.beginProgrammaticNavigation('vscode', targetB, 410);
+            expect(history.getSummary('vscode').cursor).to.equal(0);
+
+            expect(history.abortProgrammaticNavigation('vscode', tokenA, anchorB)).to.be.false;
+            expect(history.getSummary('vscode').cursor).to.equal(0);
+            expect(history.isNavigatingProgrammatically('vscode')).to.be.true;
+            history.endProgrammaticNavigation('vscode', 420);
+            expect(history.isNavigatingProgrammatically('vscode')).to.be.false;
+        });
     });
 });

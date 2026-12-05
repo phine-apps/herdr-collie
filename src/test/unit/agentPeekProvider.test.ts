@@ -206,6 +206,7 @@ describe('AgentPeekProvider Unit Tests', () => {
             mockVscode.workspace.registerTextDocumentContentProvider(AGENT_PEEK_SCHEME, provider);
 
             expect(await provider.openPeek('../bad', 'vscode')).to.be.false;
+            expect(await provider.openPeek('agent%1', 'vscode')).to.be.false;
             expect(await provider.openPeek('-evil', 'vscode')).to.be.false;
             expect(await provider.openPeek('w1:p1', '-bad')).to.be.false;
             expect(cliCalls).to.equal(0);
@@ -539,6 +540,50 @@ describe('AgentPeekProvider Unit Tests', () => {
             pendingCallbacks[2](null, 'late open after dispose', '');
             expect(await lateOpen).to.be.false;
             expect(mockState.openedTextDocuments).to.have.lengthOf(1);
+        });
+
+        it('sanitizes workspaceId fallback in header and cleans up state when openTextDocument fails on initial open', async () => {
+            (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                callback?.(null, 'line 1', '');
+                return {} as any;
+            };
+
+            provider = new AgentPeekProvider({
+                resolveAgentMetadata: () => ({
+                    id: 'w1:p1',
+                    name: 'claude',
+                    status: 'working',
+                    statusType: 'working',
+                    statusIcon: '🟢',
+                    isWorking: true,
+                    isBlocked: false,
+                    workspaceId: 'ws\x1b[31m-1\ninjected'
+                })
+            });
+            mockVscode.workspace.registerTextDocumentContentProvider(AGENT_PEEK_SCHEME, provider);
+
+            await provider.openPeek('w1:p1', 'vscode', 50);
+            const content = mockState.openedTextDocuments[0].content;
+            expect(content).to.include('Workspace: Workspace ws-1 injected');
+            expect(content).to.not.include('\x1b');
+
+            // Initial openTextDocument failure leaves no dangling cache state or openedKeys
+            const uri2 = buildAgentPeekUri('vscode', 'w1:p2');
+            const origOpenDoc = mockVscode.workspace.openTextDocument;
+            (mockVscode.workspace as any).openTextDocument = async () => {
+                throw new Error('openTextDocument failed');
+            };
+            let caught: unknown;
+            try {
+                await provider.openPeek('w1:p2', 'vscode', 50);
+            } catch (err) {
+                caught = err;
+            } finally {
+                (mockVscode.workspace as any).openTextDocument = origOpenDoc;
+            }
+            expect(caught).to.be.instanceOf(Error);
+            expect(provider.getCachedState(uri2 as any)).to.be.undefined;
         });
     });
 });
