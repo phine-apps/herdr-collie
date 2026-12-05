@@ -550,5 +550,21 @@
   "{0} (error unread)": "{0} (エラー未確認)",
   "{0} (ack)": "{0} (確認済み)",
   "{0} (unread)": "{0} (未確認)",
-  "{0} Error (ack)": "{0} エラー (確認済み)"
+  "{0} Error (ack)": "{0} エラー (確認済み)",
+  "Pending": "保留中",
+  "Refresh": "更新",
+  "{0} -> {1} Lines": "{0} -> {1} 行",
+  "Reply...": "返信...",
+  "No previous focus target in history.": "履歴に戻る先のフォーカス対象がありません。",
+  "No forward focus target in history.": "履歴に進む先のフォーカス対象がありません。",
+  "Peek Agent Output": "エージェント出力を確認 (Peek)",
+  "{0} lines": "{0} 行",
+  "Current": "現在",
+  "Peek Output Lines": "Peek 出力の行数",
+  "Select number of output lines to display (current: {0})": "表示する出力行数を選択してください (現在: {0})",
+  "Cannot acknowledge agent from inactive session \"{0}\" (active session: \"{1}\").": "非アクティブなセッション \"{0}\" のエージェントは確認済みにできません (現在のセッション: \"{1}\")。",
+  "No focus history recorded for this session.": "このセッションのフォーカス履歴はまだ記録されていません。",
+  "Herdr Focus History ({0})": "Herdr フォーカス履歴 ({0})",
+  "Select a focus target to jump to": "移動先のフォーカス対象を選択",
+  "Selected focus target is no longer active.": "選択したフォーカス対象はすでに無効です。"
 }
