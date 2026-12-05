@@ -343,6 +343,93 @@ describe('FocusHistory Unit Tests', () => {
 
             expect(history.getEntries('vscode').map(e => e.target)).to.deep.equal(['ws-1', 'ws-1:p1']);
         });
+
+        it('collapses workspace coalescing when it resolves to the immediately preceding agent entry', () => {
+            // 1. Snapshot-seeded initial anchor ws-1:p1 -> clicking ws-1 -> settles back on ws-1:p1
+            history.observeSnapshotFocus(
+                makeTarget('ws-1:p1', { isAgent: true, workspaceId: 'ws-1', displayLabel: 'ws-1:p1' }),
+                1000
+            );
+            history.recordCollieAttach(
+                makeTarget('ws-1', { isAgent: false, workspaceId: 'ws-1', displayLabel: 'App' }),
+                2000
+            );
+            expect(
+                history.observeSnapshotFocus(
+                    makeTarget('ws-1:p1', { isAgent: true, workspaceId: 'ws-1', displayLabel: 'claude [App]' }),
+                    2250
+                )
+            ).to.equal(false);
+            expect(history.getEntries('vscode').map(e => e.target)).to.deep.equal(['ws-1:p1']);
+            expect(history.getEntries('vscode')[0].displayLabel).to.equal('claude [App]');
+            expect(history.getEntries('vscode')[0].coalescedFromWorkspaceId).to.equal('ws-1');
+            expect(history.getSummary('vscode')).to.deep.equal({
+                canGoBack: false,
+                canGoForward: false,
+                length: 1,
+                cursor: 0
+            });
+
+            // 2. Pane switch to ws-1:p2 -> clicking ws-1 -> settles on active ws-1:p2 (must not duplicate ws-1:p2)
+            history.observeSnapshotFocus(
+                makeTarget('ws-1:p2', { isAgent: true, workspaceId: 'ws-1', displayLabel: 'codex [App]' }),
+                3000
+            );
+            history.recordCollieAttach(
+                makeTarget('ws-1', { isAgent: false, workspaceId: 'ws-1', displayLabel: 'App' }),
+                4000
+            );
+            expect(
+                history.observeSnapshotFocus(
+                    makeTarget('ws-1:p2', { isAgent: true, workspaceId: 'ws-1', displayLabel: 'codex [App]' }),
+                    4250
+                )
+            ).to.equal(false);
+            expect(history.getEntries('vscode').map(e => e.target)).to.deep.equal(['ws-1:p1', 'ws-1:p2']);
+            expect(history.getSummary('vscode')).to.deep.equal({
+                canGoBack: true,
+                canGoForward: false,
+                length: 2,
+                cursor: 1
+            });
+            expect(history.navigate('back', 'vscode')?.target).to.equal('ws-1:p1');
+        });
+
+        it('collapses shell-tab enrichment when untabbed workspace attach settles on the immediately preceding tab', () => {
+            history.observeSnapshotFocus(
+                makeTarget('ws-1', { isAgent: false, workspaceId: 'ws-1', tabId: 'ws-1:t1', displayLabel: 'Shell WS' }),
+                1000
+            );
+            history.observeSnapshotFocus(
+                makeTarget('ws-1', { isAgent: false, workspaceId: 'ws-1', tabId: 'ws-1:t2', displayLabel: 'Shell WS' }),
+                2000
+            );
+
+            history.recordCollieAttach(
+                makeTarget('ws-1', { isAgent: false, workspaceId: 'ws-1', displayLabel: 'Shell WS' }),
+                3000
+            );
+            expect(
+                history.observeSnapshotFocus(
+                    makeTarget('ws-1', { isAgent: false, workspaceId: 'ws-1', tabId: 'ws-1:t2', displayLabel: 'Shell WS' }),
+                    3250
+                )
+            ).to.equal(false);
+
+            const entries = history.getEntries('vscode');
+            expect(entries.map(e => [e.target, e.tabId])).to.deep.equal([
+                ['ws-1', 'ws-1:t1'],
+                ['ws-1', 'ws-1:t2']
+            ]);
+            expect(entries[1].coalescedFromWorkspaceId).to.equal('ws-1');
+            expect(history.getSummary('vscode')).to.deep.equal({
+                canGoBack: true,
+                canGoForward: false,
+                length: 2,
+                cursor: 1
+            });
+            expect(history.navigate('back', 'vscode')?.tabId).to.equal('ws-1:t1');
+        });
     });
 
     describe('navigation and stale target pruning', () => {
