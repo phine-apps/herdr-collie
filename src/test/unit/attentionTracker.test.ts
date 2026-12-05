@@ -474,5 +474,50 @@ describe('AttentionTracker Unit Tests', () => {
             expect(enriched[0].unacknowledgedReason).to.equal('done');
             expect(enriched[0].errorAcknowledged).to.equal(undefined);
         });
+
+        it('reconcile treats statusType="blocked" with isBlocked=false as blocked via isAgentBlocked', () => {
+            const blockedByStatusOnly: ParsedAgent = {
+                ...makeAgent('b-status', 'blocked'),
+                isBlocked: false,
+            };
+            const res = tracker.reconcile([blockedByStatusOnly]);
+            expect(res.newlyBlocked).to.have.lengthOf(1);
+            const queue = tracker.getAttentionQueue([blockedByStatusOnly]);
+            expect(queue).to.have.lengthOf(1);
+            expect(queue[0].reason).to.equal('blocked');
+            expect(tracker.getSummary([blockedByStatusOnly]).blockedCount).to.equal(1);
+        });
+
+        it('acknowledgeWorkspace matches by workspaceLabel or normalized workspaceCwd when workspaceId is missing', () => {
+            const agentByLabel: ParsedAgent = {
+                ...makeAgent('wl-1', 'done'),
+                workspaceLabel: 'feat-auth',
+            };
+            const agentByCwd: ParsedAgent = {
+                ...makeAgent('wc-1', 'error'),
+                workspaceCwd: '/tmp/repo/worktrees/fix-bug/',
+            };
+            const unrelated: ParsedAgent = {
+                ...makeAgent('other-1', 'done'),
+                workspaceLabel: 'other-ws',
+                workspaceCwd: '/tmp/repo/worktrees/other',
+            };
+
+            tracker.reconcile([agentByLabel, agentByCwd, unrelated]);
+            tracker.markUnreadDone('wl-1');
+            tracker.markUnreadDone('other-1');
+
+            const acked = tracker.acknowledgeWorkspace('ws-id-absent', [agentByLabel, agentByCwd, unrelated], {
+                workspaceLabel: 'feat-auth',
+                workspaceCwd: '/tmp/repo/worktrees/fix-bug',
+            });
+
+            expect(acked).to.be.true;
+            const enriched = tracker.enrichAgents([agentByLabel, agentByCwd, unrelated]);
+            expect(enriched[0].unacknowledged).to.be.false;
+            expect(enriched[1].errorAcknowledged).to.be.true;
+            expect(enriched[2].unacknowledged).to.be.true;
+            expect(enriched[2].unacknowledgedReason).to.equal('done');
+        });
     });
 });

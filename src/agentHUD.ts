@@ -11,6 +11,7 @@ import {
     ParsedAgent,
     AgentStatusType,
     BlockedKind,
+    isAgentBlocked,
     classifyAgentStatus,
     parseSnapshotAgents,
     parseWorkspaces,
@@ -177,7 +178,7 @@ export class AgentHUD implements vscode.Disposable {
     private latestRawAgents: ParsedAgent[] = [];
     private latestEnrichedAgents: ParsedAgent[] = [];
     private refreshSequence = 0;
-    private completedRefreshSequence = 0;
+    private refreshCompletedSeq = 0;
     private _onDidChangeBlockedCount = new vscode.EventEmitter<number>();
     public readonly onDidChangeBlockedCount = this._onDidChangeBlockedCount.event;
     private _onDidChangeUrgentCount = new vscode.EventEmitter<number>();
@@ -220,7 +221,7 @@ export class AgentHUD implements vscode.Disposable {
 
     public updateSocketClient(newSocketClient: HerdrSocketClient, options?: { refresh?: boolean }): void {
         this.refreshSequence++;
-        this.completedRefreshSequence = this.refreshSequence;
+        this.refreshCompletedSeq = this.refreshSequence;
         this.cleanupSocketEvents();
         this.previousAgentStates.clear();
         this.notifiedBlockedAgents.clear();
@@ -427,7 +428,7 @@ export class AgentHUD implements vscode.Disposable {
 
         this.latestSnapshot = fetchedSnapshot;
         this.processAgentStateTransitions(agents, Date.now(), fetchedSnapshot);
-        this.completedRefreshSequence = seq;
+        this.refreshCompletedSeq = seq;
     }
 
     /**
@@ -596,10 +597,11 @@ export class AgentHUD implements vscode.Disposable {
         currentAgents: ParsedAgent[],
         nowMs: number = Date.now(),
         snapshot: HerdrSessionSnapshot | null = this.latestSnapshot,
-        options?: { suppressNotifications?: boolean }
+        options?: { suppressPopups?: boolean }
     ): void {
         const config = vscode.workspace.getConfiguration('herdr-collie');
-        const enableNotifications = !options?.suppressNotifications && config.get<boolean>('agentHUD.enableNotifications', true);
+        const enableNotifications = config.get<boolean>('agentHUD.enableNotifications', true);
+        const allowPopups = !options?.suppressPopups && enableNotifications;
         const sessionName = this.getSessionName();
         const capturedSocketClient = this.socketClient;
         const previousIds = new Set(this.previousAgentStates.keys());
@@ -625,7 +627,7 @@ export class AgentHUD implements vscode.Disposable {
         for (const agent of currentAgents) {
             currentIds.add(agent.id);
             const wasPreviouslySeen = previousIds.has(agent.id);
-            if (!agent.isBlocked) {
+            if (!isAgentBlocked(agent)) {
                 this.notifiedBlockedAgents.delete(agent.id);
             }
             if (agent.statusType === 'error') {
@@ -679,14 +681,14 @@ export class AgentHUD implements vscode.Disposable {
         this.updateHUDText(this.latestEnrichedAgents, nowMs);
 
         for (const agent of reconcileResult.newlyBlocked) {
-            if (!this.notifiedBlockedAgents.has(agent.id) && enableNotifications) {
+            if (!this.notifiedBlockedAgents.has(agent.id) && allowPopups) {
                 this.notifiedBlockedAgents.add(agent.id);
                 void this.triggerBlockedNotification(agent).catch(() => {});
             }
         }
 
         for (const agent of reconcileResult.newlyErrored) {
-            if (!this.notifiedErrorAgents.has(agent.id) && enableNotifications && !this.isAgentActivelyFocused(agent, sessionName, snapshot)) {
+            if (!this.notifiedErrorAgents.has(agent.id) && allowPopups && !this.isAgentActivelyFocused(agent, sessionName, snapshot)) {
                 this.notifiedErrorAgents.add(agent.id);
                 void this.triggerErrorNotification(agent).catch(() => {});
             }
@@ -699,7 +701,8 @@ export class AgentHUD implements vscode.Disposable {
                 enableNotifications,
                 sessionName,
                 capturedSocketClient,
-                isFocusedActive
+                isFocusedActive,
+                Boolean(options?.suppressPopups)
             ).catch(() => {});
         }
     }
@@ -841,7 +844,8 @@ export class AgentHUD implements vscode.Disposable {
         enableNotifications: boolean,
         sessionName: string = this.getSessionName(),
         capturedSocketClient: HerdrSocketClient = this.socketClient,
-        isFocusedActive: boolean = false
+        isFocusedActive: boolean = false,
+        suppressPopups: boolean = false
     ): Promise<void> {
         const config = vscode.workspace.getConfiguration('herdr-collie');
         const rawMode = config.get<string>('agentHUD.autoVerifyDiagnostics', 'prompt');
@@ -865,7 +869,7 @@ export class AgentHUD implements vscode.Disposable {
                 diagnosticErrors,
                 autoVerifyPassed
             });
-            if (enableNotifications && !isFocusedActive && !options?.suppressToast) {
+            if (enableNotifications && !isFocusedActive && !suppressPopups && !options?.suppressToast) {
                 if (withErrorsSummary) {
                     await this.triggerDoneWithErrorsNotification(agent, withErrorsSummary, sessionName, capturedSocketClient);
                 } else {
@@ -1152,10 +1156,23 @@ export class AgentHUD implements vscode.Disposable {
         if (!workspaceId) {
             return false;
         }
-        let changed = this.attentionTracker.acknowledgeWorkspace(workspaceId, this.latestRawAgents);
+        const matchedSnapWs = Array.isArray(this.latestSnapshot?.workspaces)
+            ? this.latestSnapshot!.workspaces.find(w => w && (w.workspace_id === workspaceId || w.label === workspaceId))
+            : undefined;
+        const workspaceLabel = matchedSnapWs?.label;
+        const matchedPane = Array.isArray(this.latestSnapshot?.panes)
+            ? this.latestSnapshot!.panes.find(p => p && p.workspace_id === (matchedSnapWs?.workspace_id || workspaceId))
+            : undefined;
+        const workspaceCwd = matchedPane?.foreground_cwd || matchedPane?.cwd;
+        let changed = this.attentionTracker.acknowledgeWorkspace(workspaceId, this.latestRawAgents, {
+            workspaceLabel,
+            workspaceCwd
+        });
         const now = Date.now();
         for (const [id, pendingAgent] of Array.from(this.pendingSocketErrorAgents.entries())) {
-            if (pendingAgent.workspaceId === workspaceId) {
+            const matchesId = pendingAgent.workspaceId === workspaceId;
+            const matchesLabel = !pendingAgent.workspaceId && Boolean(workspaceLabel && pendingAgent.workspaceLabel === workspaceLabel);
+            if (matchesId || matchesLabel) {
                 this.pendingSocketErrorAgents.delete(id);
                 this.pendingAcknowledgedErrors.set(id, now);
                 changed = true;
@@ -1201,17 +1218,17 @@ export class AgentHUD implements vscode.Disposable {
     }
 
     private formatTooltipStatus(a: ParsedAgent): string {
-        if ((a.isBlocked || a.statusType === 'blocked') && a.blockedKind) {
+        if (isAgentBlocked(a) && a.blockedKind) {
             return `${a.status}:${a.blockedKind}`;
         }
         if (a.unacknowledgedReason === 'error' && a.statusType !== 'error') {
-            return `${a.status} (error unread)`;
+            return l10n.t('{0} (error unread)', a.status);
         }
         if (a.errorAcknowledged) {
-            return `${a.status} (ack)`;
+            return l10n.t('{0} (ack)', a.status);
         }
         if (a.unacknowledgedReason === 'done') {
-            return `${a.status} (unread)`;
+            return l10n.t('{0} (unread)', a.status);
         }
         if ((a.isWorking || a.statusType === 'working') && typeof a.progress === 'number' && Number.isFinite(a.progress)) {
             return `${a.status} ${a.progress}%`;
@@ -1223,7 +1240,7 @@ export class AgentHUD implements vscode.Disposable {
      * Formats status bar item text and tooltip
      */
     private updateHUDText(agents: ParsedAgent[], nowMs: number = Date.now()): void {
-        const blockedCount = agents.filter(a => a.isBlocked || a.statusType === 'blocked').length;
+        const blockedCount = agents.filter(a => isAgentBlocked(a)).length;
         if (this.currentBlockedCount !== blockedCount) {
             this.currentBlockedCount = blockedCount;
             this._onDidChangeBlockedCount.fire(blockedCount);
@@ -1251,7 +1268,9 @@ export class AgentHUD implements vscode.Disposable {
         }
 
         const workingCount = agents.filter(a => a.isWorking).length;
-        const idleCount = agents.length - blockedCount - workingCount;
+        const idleCount = agents.filter(
+            a => !isAgentBlocked(a) && !a.isWorking && !a.errorAcknowledged && a.statusType !== 'error'
+        ).length;
 
         if (summary.totalAttentionCount > 0) {
             const segments: string[] = [];
@@ -1287,8 +1306,13 @@ export class AgentHUD implements vscode.Disposable {
             this.statusBarItem.text = `$(sync~spin) ${label}`;
             this.statusBarItem.backgroundColor = undefined;
             (this.statusBarItem as any).accessibilityInformation = { label: l10n.t('Herdr Agents: {0}', label) };
-        } else {
+        } else if (idleCount > 0) {
             const label = l10n.t('{0} Idle', idleCount);
+            this.statusBarItem.text = `$(hubot) ${label}`;
+            this.statusBarItem.backgroundColor = undefined;
+            (this.statusBarItem as any).accessibilityInformation = { label: l10n.t('Herdr Agents: {0}', label) };
+        } else {
+            const label = l10n.t('{0} Error (ack)', agents.length);
             this.statusBarItem.text = `$(hubot) ${label}`;
             this.statusBarItem.backgroundColor = undefined;
             (this.statusBarItem as any).accessibilityInformation = { label: l10n.t('Herdr Agents: {0}', label) };
@@ -1320,7 +1344,7 @@ export class AgentHUD implements vscode.Disposable {
 
     private getQuickPickItemDetail(agent: ParsedAgent): string {
         let baseDetail: string;
-        if (agent.isBlocked) {
+        if (isAgentBlocked(agent)) {
             if (agent.blockedKind === 'question') {
                 baseDetail = l10n.t('❓ Agent has a question. Click to respond or focus.');
             } else if (agent.blockedKind === 'auth') {
@@ -1352,7 +1376,7 @@ export class AgentHUD implements vscode.Disposable {
         const sessionName = this.getSessionName();
         const capturedSocketClient = this.socketClient;
         const startSeq = this.refreshSequence;
-        const startCompletedSeq = this.completedRefreshSequence;
+        const startCompletedSeq = this.refreshCompletedSeq;
         let fetchedSnapshot: HerdrSessionSnapshot | null = null;
         const fetchedAgents = await this.fetchAgentsWithCliFallback(0, capturedSocketClient, sessionName, (snap) => {
             fetchedSnapshot = snap;
@@ -1362,15 +1386,13 @@ export class AgentHUD implements vscode.Disposable {
         }
 
         const nowMs = Date.now();
-        const supersededByCompletedRefresh =
-            this.refreshSequence !== startSeq && this.completedRefreshSequence > startCompletedSeq;
+        const supersededByCompletedRefresh = this.refreshCompletedSeq > startCompletedSeq;
         if (!supersededByCompletedRefresh) {
             if (this.refreshSequence === startSeq) {
                 this.refreshSequence++;
             }
             this.latestSnapshot = fetchedSnapshot;
-            this.processAgentStateTransitions(fetchedAgents, nowMs, fetchedSnapshot, { suppressNotifications: true });
-            this.completedRefreshSequence = Math.max(this.completedRefreshSequence, this.refreshSequence);
+            this.processAgentStateTransitions(fetchedAgents, nowMs, fetchedSnapshot, { suppressPopups: true });
         }
 
         let agents = sortAgents(this.latestEnrichedAgents, 'priority');
@@ -1410,7 +1432,7 @@ export class AgentHUD implements vscode.Disposable {
                 ? `${displayInfo.description} • (${a.id})`
                 : displayInfo.description;
             const detail = this.getQuickPickItemDetail(a);
-            const canQuickApprove = a.isBlocked && a.blockedKind !== 'question' && a.blockedKind !== 'auth';
+            const canQuickApprove = isAgentBlocked(a) && a.blockedKind !== 'question' && a.blockedKind !== 'auth';
             const canAcknowledge = Boolean(a.unacknowledged || (a.statusType === 'error' && !a.errorAcknowledged));
 
             const buttons: vscode.QuickInputButton[] = [
@@ -1504,7 +1526,7 @@ export class AgentHUD implements vscode.Disposable {
             if (!this.isNotificationContextValid(agent.name, sessionName, capturedSocketClient, true)) {
                 return;
             }
-            if (agent.isBlocked) {
+            if (isAgentBlocked(agent)) {
                 await this.triggerBlockedNotification(agent);
             } else {
                 this.acknowledgeAgent(agent.id);

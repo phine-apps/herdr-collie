@@ -178,8 +178,8 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
                 targetWorkspaceId = selected.workspaceId;
             }
 
-            await ctx.openOrAttachTerminal(target, isAgent, displayLabel, targetSession, targetWorkspaceId);
-            if (targetSession === ctx.getActiveSidebarSession()) {
+            const attached = await ctx.openOrAttachTerminal(target, isAgent, displayLabel, targetSession, targetWorkspaceId);
+            if (attached !== false && targetSession === ctx.getActiveSidebarSession()) {
                 if (isAgent && target) {
                     ctx.agentHUD?.acknowledgeAgent?.(target);
                 } else if (!isAgent && (targetWorkspaceId || target)) {
@@ -755,7 +755,11 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
 
     const jumpToNextAttentionDisposable = vscode.commands.registerCommand('herdr-collie.jumpToNextAttention', async () => {
         if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
+        const capturedSession = ctx.getActiveSidebarSession();
         const next = await ctx.agentHUD.jumpToNextAttention();
+        if (capturedSession !== ctx.getActiveSidebarSession()) {
+            return;
+        }
         if (!next) {
             vscode.window.showInformationMessage(l10n.t('No agents currently need attention.'));
             return;
@@ -767,7 +771,7 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
             next.agent.id,
             true,
             displayLabel,
-            ctx.getActiveSidebarSession(),
+            capturedSession,
             next.agent.workspaceId
         );
     });
@@ -775,6 +779,7 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
     const acknowledgeAgentDisposable = vscode.commands.registerCommand(
         'herdr-collie.acknowledgeAgent',
         async (item?: HerdrWorkspaceTreeItem | { targetId?: string } | string) => {
+            if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
             let targetId = extractAgentTargetId(item);
 
             if (!targetId) {
@@ -807,7 +812,8 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         }
     );
 
-    const acknowledgeAllAgentsDisposable = vscode.commands.registerCommand('herdr-collie.acknowledgeAllAgents', () => {
+    const acknowledgeAllAgentsDisposable = vscode.commands.registerCommand('herdr-collie.acknowledgeAllAgents', async () => {
+        if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
         ctx.agentHUD.acknowledgeAllAgents();
         ctx.refreshAllProviders({ includeHUDs: false, includeSessions: false });
     });

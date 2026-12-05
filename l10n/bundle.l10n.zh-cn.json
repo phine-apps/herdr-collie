@@ -546,5 +546,9 @@
   "No agents currently need attention.": "当前没有需要关注的智能体。",
   "No unacknowledged agents found.": "未找到未读的智能体。",
   "Acknowledge Agent": "确认智能体状态",
-  "Select an agent to acknowledge": "选择要标记为已读的智能体"
+  "Select an agent to acknowledge": "选择要标记为已读的智能体",
+  "{0} (error unread)": "{0} (错误未读)",
+  "{0} (ack)": "{0} (已确认)",
+  "{0} (unread)": "{0} (未读)",
+  "{0} Error (ack)": "{0} 错误 (已确认)"
 }

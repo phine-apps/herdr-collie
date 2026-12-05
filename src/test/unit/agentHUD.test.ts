@@ -1976,5 +1976,157 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
                 hud.dispose();
             }
         });
+
+        it('shows Error (ack) when only acked errors exist, excludes them from Idle count, preserves autoVerify toast under QuickPick, and isolates QuickPick refresh seq', async () => {
+            const { EventEmitter } = require('events');
+            const origShowError = mockVscode.window.showErrorMessage;
+            const origShowInfo = mockVscode.window.showInformationMessage;
+            const origCreateQuickPick = mockVscode.window.createQuickPick;
+            const errorsShown: string[] = [];
+            const infoShown: string[] = [];
+            const hideHandlers: Array<() => void> = [];
+
+            (mockVscode.window as any).showErrorMessage = async (msg: string) => {
+                errorsShown.push(msg);
+                return undefined;
+            };
+            (mockVscode.window as any).showInformationMessage = async (msg: string) => {
+                infoShown.push(msg);
+                return undefined;
+            };
+            (mockVscode.window as any).createQuickPick = () => ({
+                title: '',
+                placeholder: '',
+                items: [],
+                selectedItems: [],
+                onDidTriggerItemButton: () => ({ dispose: () => {} }),
+                onDidAccept: () => ({ dispose: () => {} }),
+                onDidHide: (cb: () => void) => { hideHandlers.push(cb); return { dispose: () => {} }; },
+                show: () => {},
+                hide: () => {},
+                dispose: () => {}
+            });
+
+            mockState.configurations.set('herdr-collie.agentHUD.autoVerifyDiagnostics', 'auto');
+            mockState.workspaceDiagnostics = [];
+
+            let currentAgents: any[] = [
+                { pane_id: 'w1:p1', name: 'err-only', agent_status: 'error', status_message: 'Crashed', workspace_id: 'w1', workspace_cwd: '/workspace/app' }
+            ];
+            let sentPrompts = 0;
+            let snapshotCalls = 0;
+            let resolvePendingSnapshot: ((val: any) => void) | undefined;
+            let holdNextSnapshot = false;
+
+            const client: any = new EventEmitter();
+            client.isConnected = true;
+            client.sendAgentPrompt = async () => { sentPrompts++; };
+            client.getSnapshot = () => {
+                snapshotCalls++;
+                if (holdNextSnapshot) {
+                    holdNextSnapshot = false;
+                    return new Promise((resolve) => { resolvePendingSnapshot = resolve; });
+                }
+                return Promise.resolve({
+                    workspaces: [{ workspace_id: 'w1', label: 'app', cwd: '/workspace/app' }],
+                    agents: currentAgents
+                });
+            };
+
+            const hud = new AgentHUD(client as unknown as HerdrSocketClient, () => 'default');
+            const doneEvents: AgentDoneEvent[] = [];
+            hud.onDidAgentDone((ev) => doneEvents.push(ev));
+
+            try {
+                // 1. Single acknowledged error -> StatusBar displays '1 Error (ack)', NOT '1 Idle'
+                await hud.refresh();
+                expect(hud.acknowledgeAgent('w1:p1')).to.be.true;
+                expect(mockState.statusBarItems[0].text).to.include('1 Error (ack)');
+                expect(mockState.statusBarItems[0].text).to.not.include('Idle');
+
+                // Adding 1 idle agent -> '1 Idle', excluding the acked error agent
+                currentAgents = [
+                    { pane_id: 'w1:p1', name: 'err-only', agent_status: 'error', status_message: 'Crashed', workspace_id: 'w1', workspace_cwd: '/workspace/app' },
+                    { pane_id: 'w1:p2', name: 'worker', agent_status: 'working', workspace_id: 'w1', workspace_cwd: '/workspace/app' }
+                ];
+                await hud.refresh();
+                currentAgents = [
+                    { pane_id: 'w1:p1', name: 'err-only', agent_status: 'error', status_message: 'Crashed', workspace_id: 'w1', workspace_cwd: '/workspace/app' },
+                    { pane_id: 'w1:p2', name: 'worker', agent_status: 'idle', workspace_id: 'w1', workspace_cwd: '/workspace/app' }
+                ];
+                await hud.refresh();
+                expect(mockState.statusBarItems[0].text).to.include('1 Idle');
+                expect(mockState.statusBarItems[0].text).to.not.include('2 Idle');
+
+                // 2. While QuickPick suppresses popups, clean working -> done still emits onDidAgentDone & sets unreadDone (without popup toast)
+                currentAgents = [
+                    { pane_id: 'w1:p1', name: 'err-only', agent_status: 'error', status_message: 'Crashed', workspace_id: 'w1', workspace_cwd: '/workspace/app' },
+                    { pane_id: 'w1:p2', name: 'worker', agent_status: 'working', workspace_id: 'w1', workspace_cwd: '/workspace/app' }
+                ];
+                await hud.refresh();
+
+                holdNextSnapshot = true;
+                currentAgents = [
+                    { pane_id: 'w1:p1', name: 'err-only', agent_status: 'error', status_message: 'Crashed', workspace_id: 'w1', workspace_cwd: '/workspace/app' },
+                    { pane_id: 'w1:p2', name: 'worker', agent_status: 'done', workspace_id: 'w1', workspace_cwd: '/workspace/app' }
+                ];
+                // Start overlapping QuickPick #1 (holds snapshot) and QuickPick #2
+                const qp1Promise = hud.showHUDQuickPick();
+                const qp2Promise = hud.showHUDQuickPick();
+                expect(snapshotCalls).to.equal(6);
+
+                resolvePendingSnapshot?.({
+                    workspaces: [{ workspace_id: 'w1', label: 'app', cwd: '/workspace/app' }],
+                    agents: currentAgents
+                });
+                await Promise.all([qp1Promise, qp2Promise]);
+                await new Promise(r => setTimeout(r, 20));
+
+                expect(doneEvents).to.have.lengthOf(1);
+                expect(hud.getAttentionSummary().unreadDoneCount).to.equal(1);
+                expect(infoShown).to.be.empty;
+
+                // 3. Stale showHUDQuickPick snapshot resolving after a newer refresh() is ignored (does not overwrite newer state)
+                holdNextSnapshot = true;
+                const staleQpPromise = hud.showHUDQuickPick();
+                const staleResolve = resolvePendingSnapshot;
+                currentAgents = [
+                    { pane_id: 'w1:p1', name: 'err-only', agent_status: 'error', status_message: 'Crashed', workspace_id: 'w1', workspace_cwd: '/workspace/app' },
+                    { pane_id: 'w1:p2', name: 'worker', agent_status: 'working', workspace_id: 'w1', workspace_cwd: '/workspace/app' }
+                ];
+                await hud.refresh();
+                staleResolve?.({
+                    workspaces: [{ workspace_id: 'w1', label: 'app', cwd: '/workspace/app' }],
+                    agents: [{ pane_id: 'w1:p2', name: 'stale-only', agent_status: 'blocked', workspace_id: 'w1' }]
+                });
+                await staleQpPromise;
+                // Because refresh() bumped refreshCompletedSeq, staleQpPromise did NOT apply stale blocked agent
+                expect(hud.getUrgentCount()).to.equal(0);
+
+                // 4. Auto-verify diagnostic toast is NOT swallowed when QuickPick suppresses normal popups
+                mockState.workspaceDiagnostics = [
+                    [MockUri.file('/workspace/app/src/index.ts'), [new MockDiagnostic(new MockRange(0, 0, 0, 5), 'Type error', MockDiagnosticSeverity.Error)]]
+                ];
+                currentAgents = [
+                    { pane_id: 'w1:p1', name: 'err-only', agent_status: 'error', status_message: 'Crashed', workspace_id: 'w1', workspace_cwd: '/workspace/app' },
+                    { pane_id: 'w1:p2', name: 'worker', agent_status: 'done', workspace_id: 'w1', workspace_cwd: '/workspace/app' }
+                ];
+                await hud.showHUDQuickPick();
+                await new Promise(r => setTimeout(r, 20));
+
+                expect(sentPrompts).to.equal(1);
+                expect(infoShown.some(m => m.includes('Auto-Verify (1/2)'))).to.be.true;
+                expect(errorsShown).to.be.empty;
+
+                for (const h of hideHandlers) {
+                    h();
+                }
+            } finally {
+                mockVscode.window.showErrorMessage = origShowError;
+                mockVscode.window.showInformationMessage = origShowInfo;
+                (mockVscode.window as any).createQuickPick = origCreateQuickPick;
+                hud.dispose();
+            }
+        });
     });
 });

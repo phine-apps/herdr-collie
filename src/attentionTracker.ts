@@ -2,7 +2,8 @@
  * Copyright (c) 2026 Herdr Collie Authors
  * Licensed under the MIT License.
  */
-import { AgentStatusType, ParsedAgent } from './parsers';
+import * as path from 'path';
+import { AgentStatusType, isAgentBlocked, ParsedAgent } from './parsers';
 
 export type AttentionReason = 'blocked' | 'error' | 'unreadDone';
 
@@ -48,6 +49,15 @@ function compareStrings(a: string, b: string): number {
     return a < b ? -1 : (a > b ? 1 : 0);
 }
 
+function normalizeCwd(p?: string): string {
+    if (!p) return '';
+    let normalized = path.normalize(p).replace(/[\/\\]+$/, '');
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+        normalized = normalized.toLowerCase();
+    }
+    return normalized;
+}
+
 /**
  * Pure, VS Code-independent state machine tracking unacknowledged agent completions,
  * persistent errors, prioritized attention queue ordering, and cyclic jump cursor state.
@@ -77,8 +87,9 @@ export class AttentionTracker {
         for (const curr of agents) {
             currentIds.add(curr.id);
             const prev = this.lastKnownAgents.get(curr.id);
+            const currBlocked = isAgentBlocked(curr);
 
-            if (!prev ? curr.isBlocked : (!prev.isBlocked && curr.isBlocked)) {
+            if (!prev ? currBlocked : (!prev.isBlocked && currBlocked)) {
                 newlyBlocked.push(curr);
             }
 
@@ -106,7 +117,7 @@ export class AttentionTracker {
             this.lastKnownAgents.set(curr.id, {
                 statusType: curr.statusType,
                 isWorking: curr.isWorking,
-                isBlocked: curr.isBlocked
+                isBlocked: currBlocked
             });
         }
 
@@ -150,15 +161,26 @@ export class AttentionTracker {
     }
 
     /**
-     * Acknowledges all unread or active-error agents belonging to the given workspace.
+     * Acknowledges all unread or active-error agents belonging to the given workspace
+     * (matching by workspaceId, or fallback label/cwd when workspaceId is missing).
      */
-    public acknowledgeWorkspace(workspaceId: string, currentAgents: ParsedAgent[]): boolean {
+    public acknowledgeWorkspace(
+        workspaceId: string,
+        currentAgents: ParsedAgent[],
+        options?: { workspaceLabel?: string; workspaceCwd?: string }
+    ): boolean {
         if (!workspaceId) {
             return false;
         }
+        const targetCwdNorm = normalizeCwd(options?.workspaceCwd);
         let changed = false;
         for (const agent of currentAgents) {
-            if (agent.workspaceId === workspaceId && this.acknowledge(agent.id, currentAgents)) {
+            const matchesId = agent.workspaceId === workspaceId;
+            const matchesFallback = !agent.workspaceId && (
+                (Boolean(options?.workspaceLabel) && agent.workspaceLabel === options?.workspaceLabel) ||
+                (Boolean(targetCwdNorm) && normalizeCwd(agent.workspaceCwd) === targetCwdNorm)
+            );
+            if ((matchesId || matchesFallback) && this.acknowledge(agent.id, currentAgents)) {
                 changed = true;
             }
         }
@@ -351,7 +373,7 @@ export class AttentionTracker {
     }
 
     private classifyAttentionReason(agent: ParsedAgent): AttentionReason | undefined {
-        if (agent.isBlocked || agent.statusType === 'blocked') {
+        if (isAgentBlocked(agent)) {
             return 'blocked';
         }
         if (this.isUrgentError(agent)) {
