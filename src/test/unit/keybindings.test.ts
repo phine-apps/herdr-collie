@@ -85,4 +85,113 @@ describe('Keybindings & Command Configuration in package.json', () => {
         expect(sendContextKb?.when).to.equal('editorTextFocus');
         expect(sendDiagnosticsKb?.when).to.equal('editorTextFocus');
     });
+
+    it('should register Phase 2 focus history and virtual Peek commands with expected icons', () => {
+        const expectedCommands: Array<{ command: string; icon: string }> = [
+            { command: 'herdr-collie.focusHistoryBack', icon: '$(arrow-left)' },
+            { command: 'herdr-collie.focusHistoryForward', icon: '$(arrow-right)' },
+            { command: 'herdr-collie.showFocusHistory', icon: '$(history)' },
+            { command: 'herdr-collie.refreshPeekOutput', icon: '$(refresh)' },
+            { command: 'herdr-collie.changePeekLines', icon: '$(list-flat)' },
+            { command: 'herdr-collie.replyFromPeek', icon: '$(comment)' },
+            { command: 'herdr-collie.approveFromPeek', icon: '$(check)' },
+            { command: 'herdr-collie.denyFromPeek', icon: '$(close)' },
+            { command: 'herdr-collie.acknowledgeFromPeek', icon: '$(check-all)' },
+            { command: 'herdr-collie.focusFromPeek', icon: '$(terminal)' }
+        ];
+
+        const commandMap = new Map<string, any>(
+            (pkg.contributes.commands || []).map((c: any) => [c.command, c])
+        );
+
+        for (const expected of expectedCommands) {
+            const decl = commandMap.get(expected.command);
+            expect(decl, `Missing command ${expected.command}`).to.exist;
+            expect(decl.icon, `Unexpected icon for ${expected.command}`).to.equal(expected.icon);
+            expect(decl.title).to.match(/^%command\./);
+        }
+    });
+
+    it('should define JIS-safe focus history Back/Forward keybindings', () => {
+        const keybindings = pkg.contributes.keybindings || [];
+        const backKb = keybindings.find((kb: any) => kb.command === 'herdr-collie.focusHistoryBack');
+        const forwardKb = keybindings.find((kb: any) => kb.command === 'herdr-collie.focusHistoryForward');
+
+        expect(backKb).to.exist;
+        expect(backKb.key).to.equal('ctrl+alt+h left');
+        expect(backKb.mac).to.equal('ctrl+alt+h left');
+
+        expect(forwardKb).to.exist;
+        expect(forwardKb.key).to.equal('ctrl+alt+h right');
+        expect(forwardKb.mac).to.equal('ctrl+alt+h right');
+    });
+
+    it('should wire focus history and Peek actions in view/title, editor/title, and commandPalette', () => {
+        const menus = pkg.contributes.menus;
+
+        // view/title on herdr-collie.agents (preserving acknowledgeAllAgents at navigation@3)
+        const viewTitle = menus['view/title'] || [];
+        const ackAll = viewTitle.find((m: any) => m.command === 'herdr-collie.acknowledgeAllAgents');
+        const backTitle = viewTitle.find((m: any) => m.command === 'herdr-collie.focusHistoryBack');
+        const forwardTitle = viewTitle.find((m: any) => m.command === 'herdr-collie.focusHistoryForward');
+        const showHistoryTitle = viewTitle.find((m: any) => m.command === 'herdr-collie.showFocusHistory');
+
+        expect(ackAll?.when).to.equal('view == herdr-collie.agents');
+        expect(ackAll?.group).to.equal('navigation@3');
+
+        expect(backTitle).to.exist;
+        expect(backTitle.group).to.equal('navigation@4');
+        expect(backTitle.when).to.equal('view == herdr-collie.agents && herdr-collie.canFocusBack');
+
+        expect(forwardTitle).to.exist;
+        expect(forwardTitle.group).to.equal('navigation@5');
+        expect(forwardTitle.when).to.equal('view == herdr-collie.agents && herdr-collie.canFocusForward');
+
+        expect(showHistoryTitle).to.exist;
+        expect(showHistoryTitle.group).to.equal('1_actions@1');
+        expect(showHistoryTitle.when).to.equal('view == herdr-collie.agents');
+
+        // editor/title for herdr-peek virtual documents
+        const editorTitle = menus['editor/title'] || [];
+        const expectedEditorTitle: Array<{ command: string; group: string }> = [
+            { command: 'herdr-collie.refreshPeekOutput', group: 'navigation@1' },
+            { command: 'herdr-collie.changePeekLines', group: 'navigation@2' },
+            { command: 'herdr-collie.replyFromPeek', group: 'navigation@3' },
+            { command: 'herdr-collie.focusFromPeek', group: 'navigation@4' }
+        ];
+        for (const item of expectedEditorTitle) {
+            const entry = editorTitle.find((m: any) => m.command === item.command);
+            expect(entry, `Missing editor/title entry for ${item.command}`).to.exist;
+            expect(entry.group).to.equal(item.group);
+            expect(entry.when).to.equal('resourceScheme == herdr-peek');
+        }
+
+        // commandPalette scoping
+        const palette = menus.commandPalette || [];
+        const unscopedFocusCmds = [
+            'herdr-collie.focusHistoryBack',
+            'herdr-collie.focusHistoryForward',
+            'herdr-collie.showFocusHistory'
+        ];
+        for (const cmd of unscopedFocusCmds) {
+            const entry = palette.find((m: any) => m.command === cmd);
+            expect(entry, `Missing commandPalette entry for ${cmd}`).to.exist;
+            expect(entry.when, `${cmd} should be unscoped in commandPalette`).to.be.undefined;
+        }
+
+        const peekScopedCmds = [
+            'herdr-collie.refreshPeekOutput',
+            'herdr-collie.changePeekLines',
+            'herdr-collie.replyFromPeek',
+            'herdr-collie.approveFromPeek',
+            'herdr-collie.denyFromPeek',
+            'herdr-collie.acknowledgeFromPeek',
+            'herdr-collie.focusFromPeek'
+        ];
+        for (const cmd of peekScopedCmds) {
+            const entry = palette.find((m: any) => m.command === cmd);
+            expect(entry, `Missing commandPalette entry for ${cmd}`).to.exist;
+            expect(entry.when, `${cmd} must be scoped to resourceScheme == herdr-peek`).to.equal('resourceScheme == herdr-peek');
+        }
+    });
 });
