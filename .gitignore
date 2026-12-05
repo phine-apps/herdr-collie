@@ -4,9 +4,11 @@ dist/
 
 # Dependencies
 node_modules/
+.pnpm-store/
 
-# VS Code test directory
+# VS Code test & worktrees
 .vscode-test/
+.worktrees/
 
 # Packaged extension
 *.vsix

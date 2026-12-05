@@ -4,6 +4,8 @@
 .agent/
 .agents/
 .superpowers/
+.worktrees/
+worktrees/
 .gitignore
 
 # Source & Tests
@@ -12,6 +14,7 @@ out/
 
 # Build Configuration & Dependencies
 node_modules/
+.pnpm-store/
 package-lock.json
 pnpm-lock.yaml
 tsconfig.json
