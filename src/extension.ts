@@ -878,14 +878,15 @@ export function activate(context: vscode.ExtensionContext) {
         refreshAllProviders,
         updateTreeViewDescriptions,
         openOrAttachTerminal: async (target, isAgent, displayLabel, targetSession, targetWorkspaceId, targetTabId) => {
-            await terminalBridge.openOrAttachTerminal(target, isAgent, displayLabel, targetSession, targetWorkspaceId, targetTabId);
-            if (targetSession === getActiveSidebarSession()) {
+            const attached = await terminalBridge.openOrAttachTerminal(target, isAgent, displayLabel, targetSession, targetWorkspaceId, targetTabId);
+            if (attached && targetSession === getActiveSidebarSession()) {
                 if (isAgent && target) {
                     agentHUD.acknowledgeAgent(target);
                 } else if (!isAgent && (targetWorkspaceId || target)) {
                     agentHUD.acknowledgeWorkspace(targetWorkspaceId || target);
                 }
             }
+            return attached;
         },
         sendToHerdr,
         switchToSession,

@@ -14,6 +14,7 @@ import {
     AgentSortOrder
 } from './formatters';
 import {
+    isAgentBlocked,
     parseWorkspaces,
     parseAgents,
     parsePanes,
@@ -90,7 +91,7 @@ export class HerdrSessionProvider implements vscode.TreeDataProvider<HerdrSessio
 }
 
 function getAgentContextValue(agent: ParsedAgent): 'blockedAgent' | 'errorAgent' | 'unreadDoneAgent' | 'agent' {
-    if (agent.isBlocked || agent.statusType === 'blocked') {
+    if (isAgentBlocked(agent)) {
         return 'blockedAgent';
     }
     if (agent.unacknowledgedReason === 'error' || (agent.statusType === 'error' && !agent.errorAcknowledged)) {
@@ -274,6 +275,9 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                                 item.description = displayInfo.description;
                                 item.tooltip = displayInfo.tooltip;
                                 item.iconPath = this.getIconPath(displayInfo.statusIconFile);
+                                (item as any).accessibilityInformation = {
+                                    label: displayInfo.description ? `${displayInfo.agentName}, ${displayInfo.description}` : displayInfo.agentName
+                                };
                                 item.command = {
                                     command: 'herdr-collie.attachWorkspace',
                                     title: l10n.t('Attach'),
@@ -437,6 +441,9 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                             item.description = displayInfo.description;
                             item.tooltip = displayInfo.tooltip;
                             item.iconPath = this.getIconPath(displayInfo.statusIconFile);
+                            (item as any).accessibilityInformation = {
+                                label: displayInfo.description ? `${displayInfo.agentName}, ${displayInfo.description}` : displayInfo.agentName
+                            };
                             item.command = {
                                 command: 'herdr-collie.attachWorkspace',
                                 title: l10n.t('Attach'),

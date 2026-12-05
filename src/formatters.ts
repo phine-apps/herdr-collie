@@ -1,7 +1,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import * as l10n from '@vscode/l10n';
-import { ParsedAgent, ParsedWorkspace, GitWorktreeInfo } from './parsers';
+import { isAgentBlocked, ParsedAgent, ParsedWorkspace, GitWorktreeInfo } from './parsers';
 
 export interface ProblemItem {
     file: string;
@@ -608,7 +608,7 @@ export function formatDurationCompact(elapsedMs: number): string {
 }
 
 function getAgentStateLabel(agent: ParsedAgent): string | undefined {
-    if (agent.isBlocked || agent.statusType === 'blocked') {
+    if (isAgentBlocked(agent)) {
         switch (agent.blockedKind) {
             case 'question':
                 return l10n.t('Question');
@@ -691,7 +691,7 @@ export function formatAgentDisplay(
     }
     tooltipLines.push(l10n.t('Pane ID: {0}', agent.id));
     const statusWithDuration = durationText ? `${agent.status} (${durationText})` : agent.status;
-    tooltipLines.push(`${l10n.t('Status: {0}', statusWithDuration)}${agent.isBlocked ? `\n${l10n.t('⚠️ Waiting for user confirmation')}` : ''}`);
+    tooltipLines.push(`${l10n.t('Status: {0}', statusWithDuration)}${isAgentBlocked(agent) ? `\n${l10n.t('⚠️ Waiting for user confirmation')}` : ''}`);
     if (agent.statusMessage) {
         tooltipLines.push(l10n.t('Status Message: {0}', agent.statusMessage));
     }

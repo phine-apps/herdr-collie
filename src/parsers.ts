@@ -47,6 +47,13 @@ export interface ParsedAgent {
 }
 
 /**
+ * Uniformly checks whether an agent is in a blocked/waiting-for-input state.
+ */
+export function isAgentBlocked(agent: Pick<ParsedAgent, 'isBlocked' | 'statusType'>): boolean {
+    return Boolean(agent.isBlocked || agent.statusType === 'blocked');
+}
+
+/**
  * Strips ANSI escape codes and extracts the last meaningful non-empty line as a compact summary
  */
 export function extractCleanOutputSummary(rawText?: string, maxLength = 80): string | undefined {

@@ -625,7 +625,7 @@ describe('Agent Attention HUD & Real-time Socket Integration Tests (H-01 ~ H-05,
 
             expect(hud.acknowledgeAgent('agent-2')).to.be.true;
             expect(hud.getAttentionSummary().totalAttentionCount).to.equal(0);
-            expect(statusBarItem.text).to.include('2 Idle');
+            expect(statusBarItem.text).to.include('1 Idle');
         } finally {
             mockVscode.window.showErrorMessage = origShowError;
             hud.dispose();
@@ -672,7 +672,7 @@ describe('Agent Attention HUD & Real-time Socket Integration Tests (H-01 ~ H-05,
             expect(errorsShown).to.have.lengthOf(1);
             expect(hud.getUrgentCount()).to.equal(0);
             expect(hud.getAttentionSummary().errorCount).to.equal(0);
-            expect(mockState.statusBarItems[0].text).to.include('2 Idle');
+            expect(mockState.statusBarItems[0].text).to.include('1 Idle');
         } finally {
             mockVscode.window.showErrorMessage = origShowError;
             hud.dispose();

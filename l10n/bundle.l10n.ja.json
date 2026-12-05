@@ -546,5 +546,9 @@
   "No agents currently need attention.": "現在対応が必要なエージェントはありません。",
   "No unacknowledged agents found.": "未確認のエージェントはありません。",
   "Acknowledge Agent": "エージェントを確認済みにする",
-  "Select an agent to acknowledge": "確認済みにするエージェントを選択"
+  "Select an agent to acknowledge": "確認済みにするエージェントを選択",
+  "{0} (error unread)": "{0} (エラー未確認)",
+  "{0} (ack)": "{0} (確認済み)",
+  "{0} (unread)": "{0} (未確認)",
+  "{0} Error (ack)": "{0} エラー (確認済み)"
 }

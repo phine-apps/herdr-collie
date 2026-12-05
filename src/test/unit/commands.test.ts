@@ -712,4 +712,76 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
             }
         }
     });
+
+    it('guards acknowledge commands in Restricted Mode, skips auto-ack when attach returns false, and aborts jumpToNextAttention on session switch', async () => {
+        const fakeContext = { subscriptions: [] } as any;
+        let currentSession = 'sess-a';
+        let attachReturnValue: boolean = false;
+        const attachCalls: any[] = [];
+        const ackedAgents: string[] = [];
+        const ackedWorkspaces: string[] = [];
+        let ackAllCount = 0;
+        let resolveJump: ((val: any) => void) | undefined;
+        let markJumpRequested: (() => void) | undefined;
+        const jumpRequested = new Promise<void>((resolve) => { markJumpRequested = resolve; });
+
+        registerSessionCommands(fakeContext, createMockCommandContext({
+            getActiveSidebarSession: () => currentSession,
+            openOrAttachTerminal: async (...args: any[]) => {
+                attachCalls.push(args);
+                return attachReturnValue;
+            },
+            agentHUD: {
+                acknowledgeAgent: (id: string) => { ackedAgents.push(id); return true; },
+                acknowledgeWorkspace: (id: string) => { ackedWorkspaces.push(id); return true; },
+                acknowledgeAllAgents: () => { ackAllCount++; return true; },
+                getUnacknowledgedAgents: () => [],
+                jumpToNextAttention: () => {
+                    markJumpRequested?.();
+                    return new Promise<any>((resolve) => { resolveJump = resolve; });
+                }
+            } as any
+        }));
+
+        // 1. acknowledgeAgent & acknowledgeAllAgents block in Restricted Mode
+        mockVscode.workspace.isTrusted = false;
+        mockState.workspaceTrustRequestResponse = false;
+        await registeredHandlers.get('herdr-collie.acknowledgeAgent')!('agent-untrusted');
+        await registeredHandlers.get('herdr-collie.acknowledgeAllAgents')!();
+        expect(mockState.requestWorkspaceTrustCalls).to.have.lengthOf(2);
+        expect(ackedAgents).to.be.empty;
+        expect(ackAllCount).to.equal(0);
+
+        // 2. attachWorkspace does NOT auto-ack when openOrAttachTerminal returns false
+        mockVscode.workspace.isTrusted = true;
+        attachReturnValue = false;
+        await registeredHandlers.get('herdr-collie.attachWorkspace')!('pane-fail', true, 'Fail', 'sess-a', 'ws-fail');
+        await registeredHandlers.get('herdr-collie.attachWorkspace')!('ws-fail', false, 'WS Fail', 'sess-a', 'ws-fail');
+        expect(ackedAgents).to.be.empty;
+        expect(ackedWorkspaces).to.be.empty;
+
+        // 3. jumpToNextAttention aborts if active sidebar session changes while awaiting HUD queue
+        const prevAttachLen = attachCalls.length;
+        const jumpPromise = registeredHandlers.get('herdr-collie.jumpToNextAttention')!();
+        await jumpRequested;
+        currentSession = 'sess-b';
+        resolveJump?.({
+            agent: {
+                id: 'pane-race',
+                name: 'Racer',
+                status: 'blocked',
+                statusType: 'blocked',
+                statusIcon: '🔴',
+                isWorking: false,
+                isBlocked: true,
+                workspaceId: 'ws-race',
+                workspaceLabel: 'race'
+            },
+            reason: 'blocked',
+            index: 0,
+            total: 1
+        });
+        await jumpPromise;
+        expect(attachCalls).to.have.lengthOf(prevAttachLen);
+    });
 });
