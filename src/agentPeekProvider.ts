@@ -79,7 +79,7 @@ export function buildAgentPeekUri(sessionName: string, agentId: string): vscode.
     }
     return vscode.Uri.from({
         scheme: AGENT_PEEK_SCHEME,
-        path: `/${encodeURIComponent(trimmedSession)}/${encodeURIComponent(agentId)}.log`
+        path: `/${trimmedSession}/${agentId}.log`
     });
 }
 

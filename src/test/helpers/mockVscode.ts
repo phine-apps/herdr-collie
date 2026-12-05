@@ -196,6 +196,33 @@ function decodeUriComponentSafe(value: string): string {
     }
 }
 
+function encodeUriPath(rawPath: string, skipEncoding: boolean): string {
+    if (!rawPath) return '';
+    if (skipEncoding) {
+        return rawPath.replace(/[#?]/g, (ch) => encodeURIComponent(ch));
+    }
+    return rawPath
+        .split('/')
+        .map((segment) => encodeURIComponent(segment))
+        .join('/');
+}
+
+function encodeUriAuthority(authority: string, skipEncoding: boolean): string {
+    if (!authority) return '';
+    if (skipEncoding) {
+        return authority.replace(/[#?]/g, (ch) => encodeURIComponent(ch));
+    }
+    return authority.replace(/[^A-Za-z0-9\-_.!~*'():@]/g, (ch) => encodeURIComponent(ch));
+}
+
+function encodeUriQuery(query: string, skipEncoding: boolean): string {
+    if (!query) return '';
+    if (skipEncoding) {
+        return query.replace(/#/g, (ch) => encodeURIComponent(ch));
+    }
+    return query.replace(/[^A-Za-z0-9\-_.!~*'()\/?:@&=+$,]/g, (ch) => encodeURIComponent(ch));
+}
+
 export class MockUri {
     public readonly scheme: string;
     public readonly authority: string;
@@ -279,17 +306,17 @@ export class MockUri {
         );
     }
 
-    toString(_skipEncoding?: boolean): string {
+    toString(skipEncoding: boolean = false): string {
         let result = this.scheme ? `${this.scheme}:` : '';
         if (this.authority || this.scheme === 'file' || this.scheme === 'herdr-peek') {
-            result += `//${this.authority}`;
+            result += `//${encodeUriAuthority(this.authority, skipEncoding)}`;
         }
-        result += this.path;
+        result += encodeUriPath(this.path, skipEncoding);
         if (this.query) {
-            result += `?${this.query}`;
+            result += `?${encodeUriQuery(this.query, skipEncoding)}`;
         }
         if (this.fragment) {
-            result += `#${this.fragment}`;
+            result += `#${skipEncoding ? this.fragment : encodeURIComponent(this.fragment)}`;
         }
         return result;
     }
