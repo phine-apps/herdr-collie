@@ -45,10 +45,12 @@ describe('AgentPeekProvider Unit Tests', () => {
     });
 
     describe('Canonical URI Codec & Injection Rejection', () => {
-        it('round-trips valid sessionName and colon-containing agentId via Uri.from and Uri.parse', () => {
+        it('round-trips valid sessionName and colon-containing agentId via Uri.from and Uri.parse with identical paths and toString keys', () => {
             const uri = buildAgentPeekUri('vscode', 'w1:p1');
             expect(uri.scheme).to.equal(AGENT_PEEK_SCHEME);
+            expect(uri.path).to.equal('/vscode/w1:p1.log');
             expect(uri.toString()).to.equal('herdr-peek:///vscode/w1%3Ap1.log');
+            expect(uri.toString(true)).to.equal('herdr-peek:///vscode/w1:p1.log');
 
             expect(parseAgentPeekUri(uri)).to.deep.equal({
                 sessionName: 'vscode',
@@ -56,10 +58,37 @@ describe('AgentPeekProvider Unit Tests', () => {
             });
 
             const reparsed = MockUri.parse(uri.toString());
+            expect(reparsed.path).to.equal(uri.path);
+            expect(reparsed.toString()).to.equal(uri.toString());
             expect(parseAgentPeekUri(reparsed)).to.deep.equal({
                 sessionName: 'vscode',
                 agentId: 'w1:p1'
             });
+
+            // Also verify parseAgentPeekUri handles percent-encoded paths directly
+            const percentEncodedPathUri = MockUri.from({
+                scheme: AGENT_PEEK_SCHEME,
+                path: '/vscode/w1%3Ap1.log'
+            });
+            expect(parseAgentPeekUri(percentEncodedPathUri)).to.deep.equal({
+                sessionName: 'vscode',
+                agentId: 'w1:p1'
+            });
+        });
+
+        it('keeps buildAgentPeekUri and Uri.parse cache keys identical when opening and refreshing colon-containing agent IDs', async () => {
+            (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                callback?.(null, 'line from parsed uri refresh', '');
+                return {} as any;
+            };
+
+            provider = new AgentPeekProvider();
+            await provider.openPeek('w1:p1', 'vscode');
+            const parsedUri = MockUri.parse('herdr-peek:///vscode/w1%3Ap1.log');
+            expect(provider.getCachedState(parsedUri)?.agentId).to.equal('w1:p1');
+            expect(await provider.refreshPeek(parsedUri)).to.be.true;
+            expect(provider.getCachedState(buildAgentPeekUri('vscode', 'w1:p1'))?.rawOutput).to.equal('line from parsed uri refresh');
         });
 
         it('rejects traversal paths, -flag IDs, wrong scheme, missing .log suffix, and malformed URIs', () => {
