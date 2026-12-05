@@ -24,7 +24,7 @@ export interface CommandContext {
         targetSession: string,
         targetWorkspaceId?: string,
         targetTabId?: string
-    ): Promise<void>;
+    ): Promise<boolean | void>;
     sendToHerdr(
         richText: string,
         successMsg: string,

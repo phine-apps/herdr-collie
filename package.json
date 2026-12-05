@@ -290,6 +290,21 @@
         "command": "herdr-collie.launchSwarmPlaybook",
         "title": "%command.launchSwarmPlaybook%",
         "icon": "$(organization)"
+      },
+      {
+        "command": "herdr-collie.jumpToNextAttention",
+        "title": "%command.jumpToNextAttention%",
+        "icon": "$(bell)"
+      },
+      {
+        "command": "herdr-collie.acknowledgeAgent",
+        "title": "%command.acknowledgeAgent%",
+        "icon": "$(check)"
+      },
+      {
+        "command": "herdr-collie.acknowledgeAllAgents",
+        "title": "%command.acknowledgeAllAgents%",
+        "icon": "$(check-all)"
       }
     ],
     "menus": {
@@ -462,6 +477,15 @@
         {
           "command": "herdr-collie.launchSwarmPlaybook",
           "when": "gitOpenRepositoryCount > 0"
+        },
+        {
+          "command": "herdr-collie.jumpToNextAttention"
+        },
+        {
+          "command": "herdr-collie.acknowledgeAgent"
+        },
+        {
+          "command": "herdr-collie.acknowledgeAllAgents"
         }
       ],
       "editor/context": [
@@ -558,6 +582,11 @@
           "group": "navigation@1"
         },
         {
+          "command": "herdr-collie.acknowledgeAllAgents",
+          "when": "view == herdr-collie.agents",
+          "group": "navigation@3"
+        },
+        {
           "command": "herdr-collie.selectReviewTarget",
           "when": "view == herdr-collie.reviewChanges",
           "group": "navigation@0"
@@ -645,8 +674,13 @@
           "group": "inline@1"
         },
         {
+          "command": "herdr-collie.acknowledgeAgent",
+          "when": "view == herdr-collie.agents && (viewItem == errorAgent || viewItem == unreadDoneAgent)",
+          "group": "inline@0"
+        },
+        {
           "command": "herdr-collie.peekAgentOutput",
-          "when": "view == herdr-collie.agents && (viewItem == agent || viewItem == blockedAgent)",
+          "when": "view == herdr-collie.agents && (viewItem == agent || viewItem == blockedAgent || viewItem == errorAgent || viewItem == unreadDoneAgent)",
           "group": "inline@1"
         }
       ],
@@ -922,6 +956,11 @@
         "command": "herdr-collie.fixLastFailedCommand",
         "key": "ctrl+alt+h f",
         "mac": "ctrl+alt+h f"
+      },
+      {
+        "command": "herdr-collie.jumpToNextAttention",
+        "key": "ctrl+alt+h n",
+        "mac": "ctrl+alt+h n"
       }
     ]
   },

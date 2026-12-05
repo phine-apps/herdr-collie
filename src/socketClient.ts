@@ -29,6 +29,11 @@ export interface HerdrSnapshotPane {
     agent_status?: string;
     command?: string;
     name?: string;
+    blocked_kind?: string;
+    kind?: string;
+    progress?: number;
+    status_message?: string;
+    msg?: string;
 }
 
 export interface HerdrSnapshotAgent {
@@ -38,6 +43,11 @@ export interface HerdrSnapshotAgent {
     pane_id?: string;
     status?: string;
     agent_status?: string;
+    blocked_kind?: string;
+    kind?: string;
+    progress?: number;
+    status_message?: string;
+    msg?: string;
 }
 
 export interface HerdrIntegrationInfo {

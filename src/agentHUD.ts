@@ -6,13 +6,38 @@ import * as path from 'path';
 import * as os from 'os';
 import * as vscode from 'vscode';
 import * as l10n from '@vscode/l10n';
-import { HerdrSocketClient } from './socketClient';
-import { ParsedAgent, AgentStatusType, parseSnapshotAgents, parseWorkspaces, parsePanes, parseAgents, extractCleanOutputSummary } from './parsers';
+import { HerdrSocketClient, HerdrSessionSnapshot } from './socketClient';
+import {
+    ParsedAgent,
+    AgentStatusType,
+    BlockedKind,
+    isAgentBlocked,
+    classifyAgentStatus,
+    parseSnapshotAgents,
+    parseWorkspaces,
+    parsePanes,
+    parseAgents,
+    extractCleanOutputSummary
+} from './parsers';
 import { execHerdr } from './executors';
-import { formatWorkspaceProblems, formatDurationCompact } from './formatters';
+import {
+    formatWorkspaceProblems,
+    formatDurationCompact,
+    sortAgents,
+    formatAgentDisplay,
+    getEffectiveAgentBadgeIcon
+} from './formatters';
+import { AttentionTracker, AttentionSummary, AttentionJumpResult } from './attentionTracker';
 import { isWorkspaceTrusted } from './workspaceTrust';
 
 export type AutoVerifyMode = 'prompt' | 'auto' | 'off';
+
+export interface AgentDoneEvent {
+    agent: ParsedAgent;
+    sessionName: string;
+    diagnosticErrors: number;
+    autoVerifyPassed: boolean;
+}
 
 export interface AutoVerifyDiagnosticsSummary {
     totalErrors: number;
@@ -145,10 +170,32 @@ export class AgentHUD implements vscode.Disposable {
     private autoVerifyRetryCounts: Map<string, number> = new Map();
     private isDisposed = false;
     private notifiedBlockedAgents: Set<string> = new Set();
+    private notifiedErrorAgents: Set<string> = new Set();
+    private pendingSocketErrorAgents: Map<string, ParsedAgent> = new Map();
+    private pendingAcknowledgedErrors: Map<string, number> = new Map();
+    private attentionTracker = new AttentionTracker();
+    private latestSnapshot: HerdrSessionSnapshot | null = null;
+    private latestRawAgents: ParsedAgent[] = [];
+    private latestEnrichedAgents: ParsedAgent[] = [];
     private refreshSequence = 0;
+    private refreshCompletedSeq = 0;
     private _onDidChangeBlockedCount = new vscode.EventEmitter<number>();
     public readonly onDidChangeBlockedCount = this._onDidChangeBlockedCount.event;
+    private _onDidChangeUrgentCount = new vscode.EventEmitter<number>();
+    public readonly onDidChangeUrgentCount = this._onDidChangeUrgentCount.event;
+    private _onDidChangeAttentionState = new vscode.EventEmitter<void>();
+    public readonly onDidChangeAttentionState = this._onDidChangeAttentionState.event;
+    private _onDidAgentDone = new vscode.EventEmitter<AgentDoneEvent>();
+    public readonly onDidAgentDone = this._onDidAgentDone.event;
     private currentBlockedCount = 0;
+    private currentUrgentCount = 0;
+    private currentAttentionSummary: AttentionSummary = {
+        blockedCount: 0,
+        errorCount: 0,
+        urgentCount: 0,
+        unreadDoneCount: 0,
+        totalAttentionCount: 0
+    };
     private connectListener?: () => void;
     private eventListener?: (event: unknown) => void;
     private disconnectListener?: () => void;
@@ -174,10 +221,19 @@ export class AgentHUD implements vscode.Disposable {
 
     public updateSocketClient(newSocketClient: HerdrSocketClient, options?: { refresh?: boolean }): void {
         this.refreshSequence++;
+        this.refreshCompletedSeq = this.refreshSequence;
         this.cleanupSocketEvents();
         this.previousAgentStates.clear();
         this.notifiedBlockedAgents.clear();
+        this.notifiedErrorAgents.clear();
+        this.pendingSocketErrorAgents.clear();
+        this.pendingAcknowledgedErrors.clear();
         this.autoVerifyRetryCounts.clear();
+        this.attentionTracker.reset();
+        this.latestSnapshot = null;
+        this.latestRawAgents = [];
+        this.latestEnrichedAgents = [];
+        this.updateHUDText([]);
         this.socketClient = newSocketClient;
         this.setupSocketEvents(this.socketClient);
         if (options?.refresh !== false) {
@@ -192,7 +248,8 @@ export class AgentHUD implements vscode.Disposable {
         }
         this.eventRefreshTimer = setTimeout(() => {
             this.eventRefreshTimer = null;
-            void this.refresh({ maxAgeMs: 150 });
+            const maxAgeMs = (this.pendingSocketErrorAgents.size > 0 || this.pendingAcknowledgedErrors.size > 0) ? 0 : 150;
+            void this.refresh({ maxAgeMs });
         }, delayMs);
     }
 
@@ -243,46 +300,102 @@ export class AgentHUD implements vscode.Disposable {
         }
     }
 
+    private parseSocketBlockedKind(event: Record<string, unknown>): BlockedKind | undefined {
+        const raw = event.blocked_kind ?? event.kind;
+        if (typeof raw !== 'string') {
+            return undefined;
+        }
+        const normalized = raw.trim().toLowerCase();
+        if (normalized === 'permission' || normalized === 'question' || normalized === 'auth') {
+            return normalized;
+        }
+        return undefined;
+    }
+
+    private parseSocketStatusMessage(event: Record<string, unknown>): string | undefined {
+        const raw = event.status_message ?? event.msg;
+        if (typeof raw !== 'string') {
+            return undefined;
+        }
+        return extractCleanOutputSummary(raw.replace(/[\r\n]+/g, ' '), 120);
+    }
+
     private handleSocketEvent(rawEvent: unknown): void {
         if (!rawEvent || typeof rawEvent !== 'object' || Array.isArray(rawEvent)) return;
         const event = rawEvent as Record<string, unknown>;
         const agentStatus = typeof event.agent_status === 'string' ? event.agent_status : undefined;
-        // Check for direct agent notification event structures if present
-        if (event.event === 'agent.blocked' || (agentStatus && (agentStatus === 'blocked' || agentStatus === 'waiting'))) {
-            const rawId = event.pane_id ?? event.id ?? event.agent;
-            const agentId = typeof rawId === 'string' ? rawId : undefined;
-            const agentName = typeof event.name === 'string' ? event.name : (agentId || '');
-            const prev = agentId ? this.previousAgentStates.get(agentId) : undefined;
-            const rawWs = event.workspace_id ?? event.workspaceId ?? event.workspace;
-            const workspaceId = typeof rawWs === 'string' ? rawWs : prev?.workspaceId;
-            const rawOut = event.last_output ?? event.latest_output ?? event.summary ?? event.last_line ?? event.message;
-            const latestOutput = typeof rawOut === 'string' ? extractCleanOutputSummary(rawOut) : prev?.latestOutput;
-            if (agentId && !this.notifiedBlockedAgents.has(agentId)) {
-                this.notifiedBlockedAgents.add(agentId);
-                const config = vscode.workspace.getConfiguration('herdr-collie');
-                if (config.get<boolean>('agentHUD.enableNotifications', true)) {
-                    void this.triggerBlockedNotification({
-                        id: agentId,
-                        name: agentName,
-                        status: agentStatus || 'blocked',
-                        statusType: 'blocked',
-                        statusIcon: '🔴',
-                        isWorking: false,
-                        isBlocked: true,
-                        workspaceId,
-                        statusChangedAt: prev?.statusType === 'blocked' ? prev.statusChangedAt : Date.now(),
-                        ...(latestOutput !== undefined ? { latestOutput } : {})
-                    }).catch(() => {});
-                }
-            }
+        const classified = agentStatus ? classifyAgentStatus(agentStatus) : undefined;
+        const isBlockedEvent = event.event === 'agent.blocked' || classified?.statusType === 'blocked';
+        const isErrorEvent = !isBlockedEvent && (event.event === 'agent.error' || classified?.statusType === 'error');
+        if (!isBlockedEvent && !isErrorEvent) {
+            return;
+        }
+
+        const rawId = event.pane_id ?? event.id ?? event.agent;
+        const agentId = typeof rawId === 'string' ? rawId : undefined;
+        if (!agentId) return;
+
+        const agentName = typeof event.name === 'string' ? event.name : agentId;
+        const prev = this.previousAgentStates.get(agentId);
+        const rawWs = event.workspace_id ?? event.workspaceId ?? event.workspace;
+        const workspaceId = typeof rawWs === 'string' ? rawWs : prev?.workspaceId;
+        const rawOut = event.last_output ?? event.latest_output ?? event.summary ?? event.last_line ?? event.message;
+        const latestOutput = typeof rawOut === 'string' ? extractCleanOutputSummary(rawOut) : prev?.latestOutput;
+        const statusMessage = this.parseSocketStatusMessage(event);
+        const config = vscode.workspace.getConfiguration('herdr-collie');
+        const enableNotifications = config.get<boolean>('agentHUD.enableNotifications', true);
+
+        if (isBlockedEvent) {
+            if (this.notifiedBlockedAgents.has(agentId)) return;
+            if (!enableNotifications) return;
+
+            this.notifiedBlockedAgents.add(agentId);
+            const blockedKind = this.parseSocketBlockedKind(event);
+            void this.triggerBlockedNotification({
+                id: agentId,
+                name: agentName,
+                status: agentStatus || 'blocked',
+                statusType: 'blocked',
+                statusIcon: '🔴',
+                isWorking: false,
+                isBlocked: true,
+                ...(blockedKind !== undefined ? { blockedKind } : {}),
+                ...(statusMessage !== undefined ? { statusMessage } : {}),
+                workspaceId,
+                statusChangedAt: prev?.statusType === 'blocked' ? prev.statusChangedAt : Date.now(),
+                ...(latestOutput !== undefined ? { latestOutput } : {})
+            }).catch(() => {});
+            return;
+        }
+
+        if (prev?.statusType === 'error' || this.notifiedErrorAgents.has(agentId)) return;
+        const errorAgent: ParsedAgent = {
+            id: agentId,
+            name: agentName,
+            status: agentStatus || 'error',
+            statusType: 'error',
+            statusIcon: '❌',
+            isWorking: false,
+            isBlocked: false,
+            isError: true,
+            ...(statusMessage !== undefined ? { statusMessage } : {}),
+            workspaceId,
+            statusChangedAt: Date.now(),
+            ...(latestOutput !== undefined ? { latestOutput } : {})
+        };
+        this.pendingSocketErrorAgents.set(agentId, errorAgent);
+        if (enableNotifications && !this.isAgentActivelyFocused(errorAgent, this.getSessionName(), this.latestSnapshot)) {
+            this.notifiedErrorAgents.add(agentId);
+            void this.triggerErrorNotification(errorAgent).catch(() => {});
         }
     }
 
     /**
-     * Enriches parsed agents with tracked state transition timestamps and latest output summaries
+     * Enriches parsed agents with tracked state transition timestamps, latest output summaries,
+     * and AttentionTracker unacknowledged/acknowledged flags
      */
     public enrichAgentsWithStateMetadata(agents: ParsedAgent[], nowMs: number = Date.now()): ParsedAgent[] {
-        return agents.map(agent => {
+        const enrichedMeta = agents.map(agent => {
             const prev = this.previousAgentStates.get(agent.id);
             const statusChangedAt = typeof agent.statusChangedAt === 'number'
                 ? agent.statusChangedAt
@@ -294,6 +407,7 @@ export class AgentHUD implements vscode.Disposable {
                 ...(latestOutput !== undefined ? { latestOutput } : {})
             };
         });
+        return this.attentionTracker.enrichAgents(enrichedMeta);
     }
 
     /**
@@ -303,11 +417,18 @@ export class AgentHUD implements vscode.Disposable {
         if (this.isDisposed) return;
 
         const seq = ++this.refreshSequence;
-        const agents = await this.fetchAgentsWithCliFallback(options?.maxAgeMs ?? 0, this.socketClient, this.getSessionName());
+        let fetchedSnapshot: HerdrSessionSnapshot | null = null;
+        const agents = await this.fetchAgentsWithCliFallback(
+            options?.maxAgeMs ?? 0,
+            this.socketClient,
+            this.getSessionName(),
+            (snap) => { fetchedSnapshot = snap; }
+        );
         if (this.isDisposed || seq !== this.refreshSequence) return;
 
-        this.processAgentStateTransitions(agents);
-        this.updateHUDText(agents);
+        this.latestSnapshot = fetchedSnapshot;
+        this.processAgentStateTransitions(agents, Date.now(), fetchedSnapshot);
+        this.refreshCompletedSeq = seq;
     }
 
     /**
@@ -317,15 +438,18 @@ export class AgentHUD implements vscode.Disposable {
     private async fetchAgentsWithCliFallback(
         maxAgeMs: number = 0,
         client: HerdrSocketClient = this.socketClient,
-        sessionName: string = this.getSessionName()
+        sessionName: string = this.getSessionName(),
+        onSnapshot?: (snapshot: HerdrSessionSnapshot | null) => void
     ): Promise<ParsedAgent[]> {
         if (client.isConnected) {
             const snapshot = await client.getSnapshot(maxAgeMs);
             if (this.isDisposed) return [];
             if (snapshot) {
+                onSnapshot?.(snapshot);
                 return parseSnapshotAgents(snapshot);
             }
         }
+        onSnapshot?.(null);
 
         if (!client.isConnected && isWorkspaceTrusted(vscode)) {
             return await new Promise<ParsedAgent[]>((resolve) => {
@@ -369,11 +493,118 @@ export class AgentHUD implements vscode.Disposable {
     }
 
     /**
+     * Checks whether the active VS Code terminal is a live Herdr terminal currently focused on `agent`
+     */
+    private isAgentActivelyFocused(
+        agent: ParsedAgent,
+        sessionName: string,
+        snapshot?: HerdrSessionSnapshot | null
+    ): boolean {
+        const activeTerminal = vscode.window?.activeTerminal;
+        if (!activeTerminal || activeTerminal.exitStatus !== undefined) {
+            return false;
+        }
+        const termName = activeTerminal.name || '';
+        const matchesBase =
+            (sessionName === 'default' && (termName === 'Herdr' || termName === 'Herdr (default)')) ||
+            termName === `Herdr (${sessionName})`;
+        const matchesWorkspaceTerm =
+            (sessionName === 'default' && (termName.startsWith('Herdr Workspace:') || termName.startsWith('Herdr Workspace (default):'))) ||
+            termName.startsWith(`Herdr Workspace (${sessionName}):`);
+        const matchesAgentTerm =
+            (sessionName === 'default' && (termName.startsWith('Herdr Agent:') || termName.startsWith('Herdr Agent (default):'))) ||
+            termName.startsWith(`Herdr Agent (${sessionName}):`);
+
+        if (!matchesBase && !matchesWorkspaceTerm && !matchesAgentTerm) {
+            return false;
+        }
+
+        const focusedPaneId = snapshot
+            ? (snapshot.focused_pane_id ||
+                (Array.isArray(snapshot.panes) ? snapshot.panes.find(p => p?.focused)?.pane_id : undefined))
+            : undefined;
+        const focusedWorkspaceId = snapshot
+            ? (snapshot.focused_workspace_id ||
+                (Array.isArray(snapshot.workspaces) ? snapshot.workspaces.find(w => w?.focused)?.workspace_id : undefined))
+            : undefined;
+
+        const hasPositiveSnapshotFocus = (): boolean => {
+            if (!focusedPaneId && !focusedWorkspaceId) {
+                return false;
+            }
+            if (focusedPaneId) {
+                if (focusedPaneId !== agent.id) {
+                    return false;
+                }
+                if (focusedWorkspaceId && agent.workspaceId && agent.workspaceId !== focusedWorkspaceId) {
+                    return false;
+                }
+                return true;
+            }
+            return Boolean(focusedWorkspaceId && agent.workspaceId === focusedWorkspaceId);
+        };
+
+        if (matchesBase) {
+            return hasPositiveSnapshotFocus();
+        }
+
+        const colonIdx = termName.indexOf(':');
+        const suffix = colonIdx >= 0 ? termName.slice(colonIdx + 1).trim() : '';
+
+        if (matchesWorkspaceTerm) {
+            if (focusedPaneId || focusedWorkspaceId) {
+                return hasPositiveSnapshotFocus();
+            }
+            return Boolean(suffix && (suffix === agent.workspaceLabel || suffix === agent.workspaceId));
+        }
+
+        const matchesAgentSuffix = Boolean(
+            suffix && (
+                suffix === agent.id ||
+                (Boolean(agent.name) && (suffix === agent.name || suffix.startsWith(`${agent.name} [`)))
+            )
+        );
+        if (!matchesAgentSuffix) {
+            return false;
+        }
+        if (focusedPaneId && focusedPaneId !== agent.id) {
+            return false;
+        }
+        if (focusedWorkspaceId && agent.workspaceId !== focusedWorkspaceId) {
+            if (!(focusedPaneId && focusedPaneId === agent.id && !agent.workspaceId)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private refreshFromCachedState(emitAttentionStateChange: boolean = false): void {
+        if (this.isDisposed) {
+            return;
+        }
+        this.latestEnrichedAgents = this.attentionTracker.enrichAgents(this.latestRawAgents);
+        this.updateHUDText(this.latestEnrichedAgents);
+        if (emitAttentionStateChange) {
+            this._onDidChangeAttentionState.fire();
+        }
+    }
+
+    /**
      * Detects status changes and triggers interactive notifications
      */
-    private processAgentStateTransitions(currentAgents: ParsedAgent[], nowMs: number = Date.now()): void {
+    private processAgentStateTransitions(
+        currentAgents: ParsedAgent[],
+        nowMs: number = Date.now(),
+        snapshot: HerdrSessionSnapshot | null = this.latestSnapshot,
+        options?: { suppressPopups?: boolean }
+    ): void {
         const config = vscode.workspace.getConfiguration('herdr-collie');
         const enableNotifications = config.get<boolean>('agentHUD.enableNotifications', true);
+        const allowPopups = !options?.suppressPopups && enableNotifications;
+        const sessionName = this.getSessionName();
+        const capturedSocketClient = this.socketClient;
+        const previousIds = new Set(this.previousAgentStates.keys());
 
         for (const agent of currentAgents) {
             const prev = this.previousAgentStates.get(agent.id);
@@ -386,25 +617,41 @@ export class AgentHUD implements vscode.Disposable {
             if (latestOutput !== undefined) {
                 agent.latestOutput = latestOutput;
             }
+        }
 
-            // Check if newly blocked
-            if (agent.isBlocked) {
-                if (!this.notifiedBlockedAgents.has(agent.id) && (!prev || prev.statusType !== 'blocked')) {
-                    this.notifiedBlockedAgents.add(agent.id);
-                    if (enableNotifications) {
-                        void this.triggerBlockedNotification(agent).catch(() => {});
-                    }
-                }
-            } else {
-                // Clear notified lock if agent is no longer blocked
+        const reconcileResult = this.attentionTracker.reconcile(currentAgents, {
+            isVisibleActive: (agent) => this.isAgentActivelyFocused(agent, sessionName, snapshot)
+        });
+
+        const currentIds = new Set<string>();
+        for (const agent of currentAgents) {
+            currentIds.add(agent.id);
+            const wasPreviouslySeen = previousIds.has(agent.id);
+            if (!isAgentBlocked(agent)) {
                 this.notifiedBlockedAgents.delete(agent.id);
             }
-
-            // Check if agent transitioned from working to done
-            if (prev && prev.isWorking && agent.statusType === 'done') {
-                void this.handleAgentDoneTransition(agent, enableNotifications).catch(() => {});
+            if (agent.statusType === 'error') {
+                this.pendingSocketErrorAgents.delete(agent.id);
+                if (this.pendingAcknowledgedErrors.has(agent.id)) {
+                    this.attentionTracker.acknowledge(agent.id, currentAgents);
+                    this.pendingAcknowledgedErrors.delete(agent.id);
+                    this.notifiedErrorAgents.add(agent.id);
+                } else if (!wasPreviouslySeen) {
+                    // Pre-existing error on initial connect or session switch: keep silent on future socket events
+                    this.notifiedErrorAgents.add(agent.id);
+                }
+            } else {
+                this.notifiedErrorAgents.delete(agent.id);
+                this.pendingSocketErrorAgents.delete(agent.id);
+                if (agent.statusType === 'working') {
+                    this.pendingAcknowledgedErrors.delete(agent.id);
+                } else {
+                    const pendingAckAt = this.pendingAcknowledgedErrors.get(agent.id);
+                    if (pendingAckAt !== undefined && nowMs - pendingAckAt > 2000) {
+                        this.pendingAcknowledgedErrors.delete(agent.id);
+                    }
+                }
             }
-
             this.previousAgentStates.set(agent.id, {
                 status: agent.status,
                 statusType: agent.statusType,
@@ -412,19 +659,51 @@ export class AgentHUD implements vscode.Disposable {
                 isWorking: agent.isWorking,
                 isBlocked: agent.isBlocked,
                 workspaceId: agent.workspaceId,
-                statusChangedAt,
-                latestOutput
+                statusChangedAt: agent.statusChangedAt!,
+                latestOutput: agent.latestOutput
             });
         }
 
         // Clean up removed agents
-        const currentIds = new Set(currentAgents.map(a => a.id));
         for (const id of Array.from(this.previousAgentStates.keys())) {
             if (!currentIds.has(id)) {
                 this.previousAgentStates.delete(id);
                 this.notifiedBlockedAgents.delete(id);
+                this.notifiedErrorAgents.delete(id);
+                this.pendingSocketErrorAgents.delete(id);
+                this.pendingAcknowledgedErrors.delete(id);
                 this.autoVerifyRetryCounts.delete(id);
             }
+        }
+
+        this.latestRawAgents = currentAgents;
+        this.latestEnrichedAgents = this.attentionTracker.enrichAgents(currentAgents);
+        this.updateHUDText(this.latestEnrichedAgents, nowMs);
+
+        for (const agent of reconcileResult.newlyBlocked) {
+            if (!this.notifiedBlockedAgents.has(agent.id) && allowPopups) {
+                this.notifiedBlockedAgents.add(agent.id);
+                void this.triggerBlockedNotification(agent).catch(() => {});
+            }
+        }
+
+        for (const agent of reconcileResult.newlyErrored) {
+            if (!this.notifiedErrorAgents.has(agent.id) && allowPopups && !this.isAgentActivelyFocused(agent, sessionName, snapshot)) {
+                this.notifiedErrorAgents.add(agent.id);
+                void this.triggerErrorNotification(agent).catch(() => {});
+            }
+        }
+
+        for (const agent of reconcileResult.newlyDone) {
+            const isFocusedActive = this.isAgentActivelyFocused(agent, sessionName, snapshot);
+            void this.handleAgentDoneTransition(
+                agent,
+                enableNotifications,
+                sessionName,
+                capturedSocketClient,
+                isFocusedActive,
+                Boolean(options?.suppressPopups)
+            ).catch(() => {});
         }
     }
 
@@ -449,7 +728,7 @@ export class AgentHUD implements vscode.Disposable {
     }
 
     /**
-     * Displays interactive notification when agent requires user input / approval
+     * Displays interactive notification tailored by `blockedKind` when agent requires user input / approval
      */
     private async triggerBlockedNotification(agent: ParsedAgent): Promise<void> {
         const sessionName = this.getSessionName();
@@ -459,18 +738,24 @@ export class AgentHUD implements vscode.Disposable {
         const replyBtn = l10n.t('Quick Reply...');
         const focusBtn = l10n.t('Focus Terminal');
 
-        const baseMessage = l10n.t("🤖 Agent '{0}' requires input / confirmation:", agent.name);
-        const warningText = agent.latestOutput
-            ? `${baseMessage} "${agent.latestOutput}"`
+        const detailSnippet = agent.statusMessage || agent.latestOutput;
+        let baseMessage: string;
+        let buttons: string[];
+        if (agent.blockedKind === 'question') {
+            baseMessage = l10n.t("❓ Agent '{0}' has a question:", agent.name);
+            buttons = [replyBtn, focusBtn];
+        } else if (agent.blockedKind === 'auth') {
+            baseMessage = l10n.t("🔐 Agent '{0}' requires authentication:", agent.name);
+            buttons = [focusBtn, replyBtn];
+        } else {
+            baseMessage = l10n.t("🤖 Agent '{0}' requires input / confirmation:", agent.name);
+            buttons = [approveBtn, denyBtn, replyBtn, focusBtn];
+        }
+        const warningText = detailSnippet
+            ? `${baseMessage} "${detailSnippet}"`
             : baseMessage;
 
-        const action = await vscode.window.showWarningMessage(
-            warningText,
-            approveBtn,
-            denyBtn,
-            replyBtn,
-            focusBtn
-        );
+        const action = await vscode.window.showWarningMessage(warningText, ...buttons);
 
         if (!action || !this.isNotificationContextValid(agent.name, sessionName, capturedSocketClient, true)) {
             return;
@@ -513,6 +798,36 @@ export class AgentHUD implements vscode.Disposable {
     }
 
     /**
+     * Displays interactive error notification when an agent transitions into an error state
+     */
+    private async triggerErrorNotification(agent: ParsedAgent): Promise<void> {
+        const sessionName = this.getSessionName();
+        const capturedSocketClient = this.socketClient;
+        const focusBtn = l10n.t('Focus Terminal');
+        const peekBtn = l10n.t('Peek Output');
+        const ackBtn = l10n.t('Acknowledge');
+
+        const detailSnippet = agent.statusMessage || agent.latestOutput;
+        const baseMessage = l10n.t("❌ Agent '{0}' encountered an error:", agent.name);
+        const errorText = detailSnippet
+            ? `${baseMessage} "${detailSnippet}"`
+            : baseMessage;
+
+        const action = await vscode.window.showErrorMessage(errorText, focusBtn, peekBtn, ackBtn);
+
+        if (!action || !this.isNotificationContextValid(agent.name, sessionName, capturedSocketClient, true)) {
+            return;
+        }
+
+        this.acknowledgeAgent(agent.id);
+        if (action === focusBtn) {
+            vscode.commands.executeCommand('herdr-collie.attachWorkspace', agent.id, true, this.getAgentDisplayName(agent), sessionName, agent.workspaceId);
+        } else if (action === peekBtn) {
+            vscode.commands.executeCommand('herdr-collie.peekAgentOutput', { targetId: agent.id });
+        }
+    }
+
+    /**
      * Helper to compute consistent display label for agent
      */
     private getAgentDisplayName(agent: ParsedAgent): string {
@@ -524,25 +839,55 @@ export class AgentHUD implements vscode.Disposable {
     /**
      * Closed-loop verification gate when an agent transitions from working to done
      */
-    private async handleAgentDoneTransition(agent: ParsedAgent, enableNotifications: boolean): Promise<void> {
+    private async handleAgentDoneTransition(
+        agent: ParsedAgent,
+        enableNotifications: boolean,
+        sessionName: string = this.getSessionName(),
+        capturedSocketClient: HerdrSocketClient = this.socketClient,
+        isFocusedActive: boolean = false,
+        suppressPopups: boolean = false
+    ): Promise<void> {
         const config = vscode.workspace.getConfiguration('herdr-collie');
         const rawMode = config.get<string>('agentHUD.autoVerifyDiagnostics', 'prompt');
         const mode: AutoVerifyMode = (rawMode === 'auto' || rawMode === 'off' || rawMode === 'prompt') ? rawMode : 'prompt';
 
+        const finalizeDone = async (
+            diagnosticErrors: number,
+            autoVerifyPassed: boolean,
+            withErrorsSummary?: AutoVerifyDiagnosticsSummary,
+            options?: { suppressToast?: boolean }
+        ): Promise<void> => {
+            const latest = this.latestRawAgents.find(a => a.id === agent.id);
+            const stillMarkable = Boolean(latest && latest.statusType !== 'working');
+            if (!isFocusedActive && stillMarkable && this.attentionTracker.markUnreadDone(agent.id)) {
+                this.refreshFromCachedState(true);
+            }
+            const eventAgent = this.latestEnrichedAgents.find(a => a.id === agent.id) ?? agent;
+            this._onDidAgentDone.fire({
+                agent: eventAgent,
+                sessionName,
+                diagnosticErrors,
+                autoVerifyPassed
+            });
+            if (enableNotifications && !isFocusedActive && !suppressPopups && !options?.suppressToast) {
+                if (withErrorsSummary) {
+                    await this.triggerDoneWithErrorsNotification(agent, withErrorsSummary, sessionName, capturedSocketClient);
+                } else {
+                    await this.triggerDoneNotification(agent, sessionName, capturedSocketClient);
+                }
+            }
+        };
+
         if (mode === 'off' || !agent.workspaceCwd || !path.isAbsolute(agent.workspaceCwd)) {
             this.autoVerifyRetryCounts.delete(agent.id);
-            if (enableNotifications) {
-                await this.triggerDoneNotification(agent);
-            }
+            await finalizeDone(0, true);
             return;
         }
 
         const summary = collectWorkspaceErrorsForAgent(agent.workspaceCwd);
         if (summary.totalErrors === 0) {
             this.autoVerifyRetryCounts.delete(agent.id);
-            if (enableNotifications) {
-                await this.triggerDoneNotification(agent);
-            }
+            await finalizeDone(0, true);
             return;
         }
 
@@ -554,11 +899,15 @@ export class AgentHUD implements vscode.Disposable {
             if (currentRetries < maxRetries) {
                 const attempt = currentRetries + 1;
                 const prompt = formatAutoVerifyDiagnosticsPrompt(summary, attempt, maxRetries);
-                const sent = await this.sendPromptToAgent(agent.id, prompt, agent.workspaceCwd);
+                const sent = await this.sendPromptToAgent(agent.id, prompt, agent.workspaceCwd, sessionName, capturedSocketClient);
+                if (!this.isNotificationContextValid(agent.name, sessionName, capturedSocketClient, false)) {
+                    return;
+                }
                 if (!sent) {
                     if (enableNotifications) {
                         vscode.window.showErrorMessage(l10n.t("Failed to send diagnostic error(s) back to '{0}'.", agent.name));
                     }
+                    await finalizeDone(summary.totalErrors, false, undefined, { suppressToast: true });
                     return;
                 }
                 this.autoVerifyRetryCounts.set(agent.id, attempt);
@@ -574,38 +923,46 @@ export class AgentHUD implements vscode.Disposable {
             this.autoVerifyRetryCounts.delete(agent.id);
         }
 
-        if (enableNotifications) {
-            await this.triggerDoneWithErrorsNotification(agent, summary);
-        }
+        await finalizeDone(summary.totalErrors, false, summary);
     }
 
     /**
      * Displays completion notification when no diagnostic errors remain (or verification is off)
      */
-    private async triggerDoneNotification(agent: ParsedAgent): Promise<void> {
-        const sessionName = this.getSessionName();
-        const capturedSocketClient = this.socketClient;
+    private async triggerDoneNotification(
+        agent: ParsedAgent,
+        sessionName: string = this.getSessionName(),
+        capturedSocketClient: HerdrSocketClient = this.socketClient
+    ): Promise<void> {
         const focusBtn = l10n.t('Focus Terminal');
-        const dismissBtn = l10n.t('Dismiss');
+        const ackBtn = l10n.t('Acknowledge');
 
         const action = await vscode.window.showInformationMessage(
             l10n.t("✅ Agent '{0}' finished its task!", agent.name),
             focusBtn,
-            dismissBtn
+            ackBtn
         );
 
-        if (action !== focusBtn || !this.isNotificationContextValid(agent.name, sessionName, capturedSocketClient, true)) {
+        if (!action || !this.isNotificationContextValid(agent.name, sessionName, capturedSocketClient, true)) {
             return;
         }
-        vscode.commands.executeCommand('herdr-collie.attachWorkspace', agent.id, true, this.getAgentDisplayName(agent), sessionName, agent.workspaceId);
+        if (action === focusBtn) {
+            this.acknowledgeAgent(agent.id);
+            vscode.commands.executeCommand('herdr-collie.attachWorkspace', agent.id, true, this.getAgentDisplayName(agent), sessionName, agent.workspaceId);
+        } else if (action === ackBtn) {
+            this.acknowledgeAgent(agent.id);
+        }
     }
 
     /**
      * Displays interactive warning notification when agent finishes with remaining workspace errors
      */
-    private async triggerDoneWithErrorsNotification(agent: ParsedAgent, summary: AutoVerifyDiagnosticsSummary): Promise<void> {
-        const sessionName = this.getSessionName();
-        const capturedSocketClient = this.socketClient;
+    private async triggerDoneWithErrorsNotification(
+        agent: ParsedAgent,
+        summary: AutoVerifyDiagnosticsSummary,
+        sessionName: string = this.getSessionName(),
+        capturedSocketClient: HerdrSocketClient = this.socketClient
+    ): Promise<void> {
         const sendErrorsBtn = l10n.t('Send Errors to Agent ({0})', summary.totalErrors);
         const focusBtn = l10n.t('Focus Terminal');
         const dismissBtn = l10n.t('Dismiss');
@@ -621,6 +978,7 @@ export class AgentHUD implements vscode.Disposable {
             return;
         }
 
+        this.acknowledgeAgent(agent.id);
         if (action === sendErrorsBtn) {
             const prompt = formatAutoVerifyDiagnosticsPrompt(summary);
             const sent = await this.sendPromptToAgent(agent.id, prompt, agent.workspaceCwd, sessionName, capturedSocketClient);
@@ -753,13 +1111,152 @@ export class AgentHUD implements vscode.Disposable {
     }
 
     /**
+     * Returns the current urgent attention count (`blocked + unacknowledged error`).
+     */
+    public getUrgentCount(): number {
+        return this.currentUrgentCount;
+    }
+
+    /**
+     * Returns a snapshot of the current attention summary counts (`blocked`, `error`, `urgent`, `unreadDone`, `total`).
+     */
+    public getAttentionSummary(): AttentionSummary {
+        return { ...this.currentAttentionSummary };
+    }
+
+    /**
+     * Returns all currently unacknowledged (`unreadDone` or unacknowledged `error`) agents sorted by priority.
+     */
+    public getUnacknowledgedAgents(): ParsedAgent[] {
+        return sortAgents(
+            this.latestEnrichedAgents.filter(a => Boolean(a.unacknowledged)),
+            'priority'
+        );
+    }
+
+    /**
+     * Marks a single agent's unread done/error (or active error) state as acknowledged.
+     */
+    public acknowledgeAgent(agentId: string): boolean {
+        let changed = this.attentionTracker.acknowledge(agentId, this.latestRawAgents);
+        if (this.pendingSocketErrorAgents.delete(agentId)) {
+            this.pendingAcknowledgedErrors.set(agentId, Date.now());
+            changed = true;
+        }
+        if (changed) {
+            this.refreshFromCachedState(true);
+        }
+        return changed;
+    }
+
+    /**
+     * Marks all unread or active-error agents in the given workspace as acknowledged.
+     */
+    public acknowledgeWorkspace(workspaceId: string): boolean {
+        if (!workspaceId) {
+            return false;
+        }
+        const matchedSnapWs = Array.isArray(this.latestSnapshot?.workspaces)
+            ? this.latestSnapshot!.workspaces.find(w => w && (w.workspace_id === workspaceId || w.label === workspaceId))
+            : undefined;
+        const workspaceLabel = matchedSnapWs?.label;
+        const matchedPane = Array.isArray(this.latestSnapshot?.panes)
+            ? this.latestSnapshot!.panes.find(p => p && p.workspace_id === (matchedSnapWs?.workspace_id || workspaceId))
+            : undefined;
+        const workspaceCwd = matchedPane?.foreground_cwd || matchedPane?.cwd;
+        let changed = this.attentionTracker.acknowledgeWorkspace(workspaceId, this.latestRawAgents, {
+            workspaceLabel,
+            workspaceCwd
+        });
+        const now = Date.now();
+        for (const [id, pendingAgent] of Array.from(this.pendingSocketErrorAgents.entries())) {
+            const matchesId = pendingAgent.workspaceId === workspaceId;
+            const matchesLabel = !pendingAgent.workspaceId && Boolean(workspaceLabel && pendingAgent.workspaceLabel === workspaceLabel);
+            if (matchesId || matchesLabel) {
+                this.pendingSocketErrorAgents.delete(id);
+                this.pendingAcknowledgedErrors.set(id, now);
+                changed = true;
+            }
+        }
+        if (changed) {
+            this.refreshFromCachedState(true);
+        }
+        return changed;
+    }
+
+    /**
+     * Marks all unread done/error and active error states across the active session as acknowledged.
+     */
+    public acknowledgeAllAgents(): boolean {
+        let changed = this.attentionTracker.acknowledgeAll(this.latestRawAgents);
+        const now = Date.now();
+        for (const id of Array.from(this.pendingSocketErrorAgents.keys())) {
+            this.pendingSocketErrorAgents.delete(id);
+            this.pendingAcknowledgedErrors.set(id, now);
+            changed = true;
+        }
+        if (changed) {
+            this.refreshFromCachedState(true);
+        }
+        return changed;
+    }
+
+    /**
+     * Selects the next agent in the cyclic Attention Queue (`Blocked -> Error -> Unread Done`).
+     */
+    public async jumpToNextAttention(): Promise<AttentionJumpResult | undefined> {
+        if (this.isDisposed) {
+            return undefined;
+        }
+        if (this.latestRawAgents.length === 0) {
+            await this.refresh();
+            if (this.isDisposed) {
+                return undefined;
+            }
+        }
+        return this.attentionTracker.pickNextAttentionAgent(this.latestEnrichedAgents);
+    }
+
+    private formatTooltipStatus(a: ParsedAgent): string {
+        if (isAgentBlocked(a) && a.blockedKind) {
+            return `${a.status}:${a.blockedKind}`;
+        }
+        if (a.unacknowledgedReason === 'error' && a.statusType !== 'error') {
+            return l10n.t('{0} (error unread)', a.status);
+        }
+        if (a.errorAcknowledged) {
+            return l10n.t('{0} (ack)', a.status);
+        }
+        if (a.unacknowledgedReason === 'done') {
+            return l10n.t('{0} (unread)', a.status);
+        }
+        if ((a.isWorking || a.statusType === 'working') && typeof a.progress === 'number' && Number.isFinite(a.progress)) {
+            return `${a.status} ${a.progress}%`;
+        }
+        return a.status;
+    }
+
+    /**
      * Formats status bar item text and tooltip
      */
     private updateHUDText(agents: ParsedAgent[], nowMs: number = Date.now()): void {
-        const blockedCount = agents.filter(a => a.isBlocked).length;
+        const blockedCount = agents.filter(a => isAgentBlocked(a)).length;
         if (this.currentBlockedCount !== blockedCount) {
             this.currentBlockedCount = blockedCount;
             this._onDidChangeBlockedCount.fire(blockedCount);
+        }
+
+        const prevSummary = this.currentAttentionSummary;
+        const summary = this.attentionTracker.getSummary(agents);
+        this.currentAttentionSummary = summary;
+        const urgentCompositionChanged =
+            prevSummary.blockedCount !== summary.blockedCount ||
+            prevSummary.errorCount !== summary.errorCount;
+        if (this.currentUrgentCount !== summary.urgentCount) {
+            this.currentUrgentCount = summary.urgentCount;
+            this._onDidChangeUrgentCount.fire(summary.urgentCount);
+        } else if (urgentCompositionChanged) {
+            this._onDidChangeAttentionState.fire();
         }
 
         if (agents.length === 0) {
@@ -771,20 +1268,51 @@ export class AgentHUD implements vscode.Disposable {
         }
 
         const workingCount = agents.filter(a => a.isWorking).length;
-        const idleCount = agents.length - blockedCount - workingCount;
+        const idleCount = agents.filter(
+            a => !isAgentBlocked(a) && !a.isWorking && !a.errorAcknowledged && a.statusType !== 'error'
+        ).length;
 
-        if (blockedCount > 0) {
-            const label = l10n.t('{0} Waiting', blockedCount);
-            this.statusBarItem.text = `$(alert) ${label}`;
-            this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
-            (this.statusBarItem as any).accessibilityInformation = { label: l10n.t('Herdr Agents: {0}', label) };
+        if (summary.totalAttentionCount > 0) {
+            const segments: string[] = [];
+            const accessibleParts: string[] = [];
+            if (summary.blockedCount > 0) {
+                const label = l10n.t('{0} Waiting', summary.blockedCount);
+                segments.push(`$(alert) ${label}`);
+                accessibleParts.push(label);
+            }
+            if (summary.errorCount > 0) {
+                const label = l10n.t('{0} Error', summary.errorCount);
+                segments.push(`$(error) ${label}`);
+                accessibleParts.push(label);
+            }
+            if (summary.unreadDoneCount > 0) {
+                const label = l10n.t('{0} Done', summary.unreadDoneCount);
+                segments.push(`$(pass-filled) ${label}`);
+                accessibleParts.push(label);
+            }
+            this.statusBarItem.text = segments.join(' • ');
+            if (summary.errorCount > 0) {
+                this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
+            } else if (summary.blockedCount > 0) {
+                this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+            } else {
+                this.statusBarItem.backgroundColor = undefined;
+            }
+            (this.statusBarItem as any).accessibilityInformation = {
+                label: l10n.t('Herdr Agents: {0}', accessibleParts.join(', '))
+            };
         } else if (workingCount > 0) {
             const label = l10n.t('{0} Working', workingCount);
             this.statusBarItem.text = `$(sync~spin) ${label}`;
             this.statusBarItem.backgroundColor = undefined;
             (this.statusBarItem as any).accessibilityInformation = { label: l10n.t('Herdr Agents: {0}', label) };
-        } else {
+        } else if (idleCount > 0) {
             const label = l10n.t('{0} Idle', idleCount);
+            this.statusBarItem.text = `$(hubot) ${label}`;
+            this.statusBarItem.backgroundColor = undefined;
+            (this.statusBarItem as any).accessibilityInformation = { label: l10n.t('Herdr Agents: {0}', label) };
+        } else {
+            const label = l10n.t('{0} Error (ack)', agents.length);
             this.statusBarItem.text = `$(hubot) ${label}`;
             this.statusBarItem.backgroundColor = undefined;
             (this.statusBarItem as any).accessibilityInformation = { label: l10n.t('Herdr Agents: {0}', label) };
@@ -801,15 +1329,44 @@ export class AgentHUD implements vscode.Disposable {
             const durationStr = (typeof a.statusChangedAt === 'number' && nowMs >= a.statusChangedAt)
                 ? formatDurationCompact(nowMs - a.statusChangedAt)
                 : '';
-            const statusText = durationStr ? `${a.status} (${durationStr})` : a.status;
+            const baseStatus = this.formatTooltipStatus(a);
+            const statusText = durationStr ? `${baseStatus} (${durationStr})` : baseStatus;
+            const badgeIcon = getEffectiveAgentBadgeIcon(a);
             const safeName = escapeMarkdownTableCell(a.name);
             const safeWs = escapeMarkdownTableCell(wsBadge);
             const safeStatus = escapeMarkdownTableCell(statusText);
             const safeId = escapeMarkdownTableCell(a.id);
-            md.appendMarkdown(`| ${a.statusIcon} **${safeName}** | \`${safeWs}\` | \`${safeStatus}\` | \`${safeId}\` |\n`);
+            md.appendMarkdown(`| ${badgeIcon} **${safeName}** | \`${safeWs}\` | \`${safeStatus}\` | \`${safeId}\` |\n`);
         }
         md.appendMarkdown(`\n*` + l10n.t('Click to open Agent Command Palette') + `*`);
         this.statusBarItem.tooltip = md;
+    }
+
+    private getQuickPickItemDetail(agent: ParsedAgent): string {
+        let baseDetail: string;
+        if (isAgentBlocked(agent)) {
+            if (agent.blockedKind === 'question') {
+                baseDetail = l10n.t('❓ Agent has a question. Click to respond or focus.');
+            } else if (agent.blockedKind === 'auth') {
+                baseDetail = l10n.t('🔐 Agent requires authentication. Click to focus or reply.');
+            } else {
+                baseDetail = l10n.t('⚠️ Waiting for confirmation! Click to respond or focus.');
+            }
+        } else if (agent.unacknowledgedReason === 'error' || (agent.statusType === 'error' && !agent.errorAcknowledged)) {
+            baseDetail = l10n.t('❌ Agent encountered an error. Click to focus and acknowledge.');
+        } else if (agent.unacknowledgedReason === 'done') {
+            baseDetail = l10n.t('✅ Agent finished its task (unread). Click to focus and acknowledge.');
+        } else if (agent.errorAcknowledged) {
+            baseDetail = l10n.t('⚪ Error acknowledged.');
+        } else if (agent.isWorking) {
+            baseDetail = l10n.t('🟢 Agent is actively processing tasks...');
+        } else if (agent.statusType === 'done') {
+            baseDetail = l10n.t('⚪ Agent finished its task.');
+        } else {
+            baseDetail = l10n.t('🟡 Agent is idle and ready for instructions.');
+        }
+        const snippet = agent.statusMessage || agent.latestOutput;
+        return snippet ? `${baseDetail} — "${snippet}"` : baseDetail;
     }
 
     /**
@@ -818,10 +1375,27 @@ export class AgentHUD implements vscode.Disposable {
     public async showHUDQuickPick(): Promise<void> {
         const sessionName = this.getSessionName();
         const capturedSocketClient = this.socketClient;
-        let agents = await this.fetchAgentsWithCliFallback(0, capturedSocketClient, sessionName);
+        const startSeq = this.refreshSequence;
+        const startCompletedSeq = this.refreshCompletedSeq;
+        let fetchedSnapshot: HerdrSessionSnapshot | null = null;
+        const fetchedAgents = await this.fetchAgentsWithCliFallback(0, capturedSocketClient, sessionName, (snap) => {
+            fetchedSnapshot = snap;
+        });
         if (!this.isNotificationContextValid('HUD', sessionName, capturedSocketClient, false)) {
             return;
         }
+
+        const nowMs = Date.now();
+        const supersededByCompletedRefresh = this.refreshCompletedSeq > startCompletedSeq;
+        if (!supersededByCompletedRefresh) {
+            if (this.refreshSequence === startSeq) {
+                this.refreshSequence++;
+            }
+            this.latestSnapshot = fetchedSnapshot;
+            this.processAgentStateTransitions(fetchedAgents, nowMs, fetchedSnapshot, { suppressPopups: true });
+        }
+
+        let agents = sortAgents(this.latestEnrichedAgents, 'priority');
 
         if (agents.length === 0) {
             const pick = await vscode.window.showQuickPick([
@@ -843,47 +1417,53 @@ export class AgentHUD implements vscode.Disposable {
             return;
         }
 
-        const nowMs = Date.now();
-        agents = this.enrichAgentsWithStateMetadata(agents, nowMs);
-
         interface AgentQuickPickItem extends vscode.QuickPickItem {
             agent: ParsedAgent;
         }
 
+        const attachTooltip = l10n.t('Attach / Focus Terminal');
+        const sendPromptTooltip = l10n.t('Send Prompt to Agent');
+        const quickApproveTooltip = l10n.t('Quick Approve (y)');
+        const acknowledgeTooltip = l10n.t('Acknowledge');
+
         const items: AgentQuickPickItem[] = agents.map(a => {
-            const wsBadge = a.workspaceLabel || (a.workspaceId ? l10n.t('Workspace {0}', a.workspaceId) : '');
-            const agentTitle = a.name && a.name !== a.id ? a.name : 'Agent';
-            const label = wsBadge ? `${a.statusIcon} [${wsBadge}] ${agentTitle}` : `${a.statusIcon} ${agentTitle}`;
-            const durationStr = (typeof a.statusChangedAt === 'number' && nowMs >= a.statusChangedAt)
-                ? formatDurationCompact(nowMs - a.statusChangedAt)
-                : '';
-            const description = a.isBlocked
-                ? `⚠️ ` + l10n.t('Input Needed') + (durationStr ? ` (${durationStr})` : '') + ` (${a.id})`
-                : (durationStr ? `${durationStr} • (${a.id})` : `(${a.id})`);
-            const baseDetail = a.isBlocked
-                ? l10n.t('⚠️ Waiting for confirmation! Click to respond or focus.')
-                : (a.isWorking ? l10n.t('🟢 Agent is actively processing tasks...') : l10n.t('🟡 Agent is idle and ready for instructions.'));
-            const detail = a.latestOutput ? `${baseDetail} — "${a.latestOutput}"` : baseDetail;
+            const displayInfo = formatAgentDisplay(a, [], nowMs);
+            const description = displayInfo.wsBadge
+                ? `${displayInfo.description} • (${a.id})`
+                : displayInfo.description;
+            const detail = this.getQuickPickItemDetail(a);
+            const canQuickApprove = isAgentBlocked(a) && a.blockedKind !== 'question' && a.blockedKind !== 'auth';
+            const canAcknowledge = Boolean(a.unacknowledged || (a.statusType === 'error' && !a.errorAcknowledged));
+
+            const buttons: vscode.QuickInputButton[] = [
+                {
+                    iconPath: new vscode.ThemeIcon('terminal'),
+                    tooltip: attachTooltip
+                },
+                {
+                    iconPath: new vscode.ThemeIcon('comment'),
+                    tooltip: sendPromptTooltip
+                }
+            ];
+            if (canQuickApprove) {
+                buttons.push({
+                    iconPath: new vscode.ThemeIcon('check'),
+                    tooltip: quickApproveTooltip
+                });
+            }
+            if (canAcknowledge) {
+                buttons.push({
+                    iconPath: new vscode.ThemeIcon('eye-closed'),
+                    tooltip: acknowledgeTooltip
+                });
+            }
 
             return {
-                label,
+                label: displayInfo.label,
                 description,
                 detail,
                 agent: a,
-                buttons: [
-                    {
-                        iconPath: new vscode.ThemeIcon('terminal'),
-                        tooltip: l10n.t('Attach / Focus Terminal')
-                    },
-                    {
-                        iconPath: new vscode.ThemeIcon('comment'),
-                        tooltip: l10n.t('Send Prompt to Agent')
-                    },
-                    ...(a.isBlocked ? [{
-                        iconPath: new vscode.ThemeIcon('check'),
-                        tooltip: l10n.t('Quick Approve (y)')
-                    }] : [])
-                ]
+                buttons
             };
         });
 
@@ -891,9 +1471,6 @@ export class AgentHUD implements vscode.Disposable {
         qp.title = l10n.t('Herdr Collie Agent HUD ({0})', sessionName);
         qp.placeholder = l10n.t('Select an agent to interact with');
         qp.items = items;
-
-        const quickApproveTooltip = l10n.t('Quick Approve (y)');
-        const sendPromptTooltip = l10n.t('Send Prompt to Agent');
 
         qp.onDidTriggerItemButton(async (e) => {
             qp.hide();
@@ -932,7 +1509,10 @@ export class AgentHUD implements vscode.Disposable {
                         this.refresh();
                     }
                 }
+            } else if (tooltip === acknowledgeTooltip) {
+                this.acknowledgeAgent(targetAgent.id);
             } else {
+                this.acknowledgeAgent(targetAgent.id);
                 vscode.commands.executeCommand('herdr-collie.attachWorkspace', targetAgent.id, true, this.getAgentDisplayName(targetAgent), sessionName, targetAgent.workspaceId);
             }
         });
@@ -946,9 +1526,10 @@ export class AgentHUD implements vscode.Disposable {
             if (!this.isNotificationContextValid(agent.name, sessionName, capturedSocketClient, true)) {
                 return;
             }
-            if (agent.isBlocked) {
+            if (isAgentBlocked(agent)) {
                 await this.triggerBlockedNotification(agent);
             } else {
+                this.acknowledgeAgent(agent.id);
                 vscode.commands.executeCommand('herdr-collie.attachWorkspace', agent.id, true, this.getAgentDisplayName(agent), sessionName, agent.workspaceId);
             }
         });
@@ -963,7 +1544,16 @@ export class AgentHUD implements vscode.Disposable {
     public dispose(): void {
         this.isDisposed = true;
         this.cleanupSocketEvents();
+        this.pendingSocketErrorAgents.clear();
+        this.pendingAcknowledgedErrors.clear();
+        this.attentionTracker.reset();
+        this.latestSnapshot = null;
+        this.latestRawAgents = [];
+        this.latestEnrichedAgents = [];
         this._onDidChangeBlockedCount.dispose();
+        this._onDidChangeUrgentCount.dispose();
+        this._onDidChangeAttentionState.dispose();
+        this._onDidAgentDone.dispose();
         this.statusBarItem.dispose();
     }
 }
