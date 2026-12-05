@@ -550,5 +550,21 @@
   "{0} (error unread)": "{0} (error unread)",
   "{0} (ack)": "{0} (ack)",
   "{0} (unread)": "{0} (unread)",
-  "{0} Error (ack)": "{0} Error (ack)"
+  "{0} Error (ack)": "{0} Error (ack)",
+  "Pending": "Pending",
+  "Refresh": "Refresh",
+  "{0} -> {1} Lines": "{0} -> {1} Lines",
+  "Reply...": "Reply...",
+  "No previous focus target in history.": "No previous focus target in history.",
+  "No forward focus target in history.": "No forward focus target in history.",
+  "Peek Agent Output": "Peek Agent Output",
+  "{0} lines": "{0} lines",
+  "Current": "Current",
+  "Peek Output Lines": "Peek Output Lines",
+  "Select number of output lines to display (current: {0})": "Select number of output lines to display (current: {0})",
+  "Cannot acknowledge agent from inactive session \"{0}\" (active session: \"{1}\").": "Cannot acknowledge agent from inactive session \"{0}\" (active session: \"{1}\").",
+  "No focus history recorded for this session.": "No focus history recorded for this session.",
+  "Herdr Focus History ({0})": "Herdr Focus History ({0})",
+  "Select a focus target to jump to": "Select a focus target to jump to",
+  "Selected focus target is no longer active.": "Selected focus target is no longer active."
 }
