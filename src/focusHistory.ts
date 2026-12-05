@@ -185,11 +185,6 @@ function matchesEchoTarget(echo: NavigationTargetDescriptor, incoming: FocusHist
             return true;
         }
     }
-    if (echo.coalescedFromWorkspaceId && !incoming.isAgent && !incoming.tabId) {
-        if (incoming.target === echo.coalescedFromWorkspaceId) {
-            return true;
-        }
-    }
     return false;
 }
 
@@ -452,6 +447,55 @@ export class FocusHistory {
                 });
             }
         }
+    }
+
+    /**
+     * Aborts an in-flight programmatic navigation without installing an echo suppression window,
+     * rolling back `stack.cursor` only if `token` is still the latest navigation lock.
+     */
+    public abortProgrammaticNavigation(
+        sessionName: string,
+        token?: number,
+        restoreCursorOrAnchor?: number | Pick<FocusHistoryEntry, 'target' | 'isAgent' | 'tabId' | 'recordedAt'>
+    ): boolean {
+        const sessionKey = normalizeSessionKey(sessionName);
+        const lock = this.programmaticLocks.get(sessionKey);
+        if (!lock || lock.depth <= 0) {
+            return false;
+        }
+
+        const matchesLatestToken = token === undefined || lock.token === token;
+        lock.depth -= 1;
+        if (lock.depth === 0) {
+            this.programmaticLocks.delete(sessionKey);
+        }
+
+        if (!matchesLatestToken || restoreCursorOrAnchor === undefined) {
+            return matchesLatestToken;
+        }
+
+        const stack = this.stacks.get(sessionKey);
+        if (!stack || stack.entries.length === 0) {
+            return matchesLatestToken;
+        }
+
+        if (typeof restoreCursorOrAnchor === 'number') {
+            if (Number.isInteger(restoreCursorOrAnchor) && restoreCursorOrAnchor >= 0 && restoreCursorOrAnchor < stack.entries.length) {
+                stack.cursor = restoreCursorOrAnchor;
+            }
+            return matchesLatestToken;
+        }
+
+        const restoredIdx = stack.entries.findIndex((entry) =>
+            entry.target === restoreCursorOrAnchor.target
+            && entry.isAgent === restoreCursorOrAnchor.isAgent
+            && (entry.tabId ?? '') === (restoreCursorOrAnchor.tabId ?? '')
+            && entry.recordedAt === restoreCursorOrAnchor.recordedAt
+        );
+        if (restoredIdx !== -1) {
+            stack.cursor = restoredIdx;
+        }
+        return matchesLatestToken;
     }
 
     /**

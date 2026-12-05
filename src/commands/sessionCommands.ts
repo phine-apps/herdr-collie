@@ -31,6 +31,7 @@ import {
     PEEK_LINE_COUNTS,
     PeekLineCount,
     buildAgentPeekUri,
+    isSafePeekTargetId,
     parseAgentPeekUri
 } from '../agentPeekProvider';
 import { CommandContext } from './types';
@@ -174,6 +175,19 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
                     vscode.languages.registerCodeLensProvider({ scheme: AGENT_PEEK_SCHEME }, fallbackPeekProvider)
                 );
             }
+            if (typeof vscode.workspace?.onDidCloseTextDocument === 'function') {
+                const providerRef = fallbackPeekProvider;
+                context.subscriptions?.push(
+                    vscode.workspace.onDidCloseTextDocument((doc) => {
+                        if (doc?.uri?.scheme === AGENT_PEEK_SCHEME) {
+                            const remainingUris = (vscode.workspace.textDocuments || [])
+                                .filter(d => d !== doc && Boolean(d?.uri))
+                                .map(d => d.uri);
+                            providerRef.handleDocumentClosed(doc.uri, remainingUris);
+                        }
+                    })
+                );
+            }
         }
         return fallbackPeekProvider;
     };
@@ -229,10 +243,23 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         return snapshot ? createSnapshotLivenessChecker(snapshot) : undefined;
     };
 
+    const getCurrentFocusAnchor = (
+        focusHistory: NonNullable<CommandContext['focusHistory']>,
+        sessionName: string
+    ): FocusHistoryEntry | number | undefined => {
+        const entries = focusHistory.getEntries(sessionName);
+        const summary = focusHistory.getSummary(sessionName);
+        if (summary.cursor >= 0 && summary.cursor < entries.length) {
+            return entries[summary.cursor];
+        }
+        return summary.cursor;
+    };
+
     const navigateAndAttach = async (
         targetSession: string,
         targetEntry: FocusHistoryEntry | undefined,
-        emptyMessage: string
+        emptyMessage: string,
+        previousAnchor?: FocusHistoryEntry | number
     ): Promise<void> => {
         if (!targetEntry) {
             syncFocusContext(targetSession);
@@ -240,7 +267,8 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
             return;
         }
         const focusHistory = ctx.focusHistory!;
-        focusHistory.beginProgrammaticNavigation(targetSession, targetEntry);
+        const lockToken = focusHistory.beginProgrammaticNavigation(targetSession, targetEntry);
+        let navigationSucceeded = false;
         try {
             const attached = await ctx.openOrAttachTerminal(
                 targetEntry.target,
@@ -250,11 +278,15 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
                 targetEntry.workspaceId,
                 targetEntry.tabId
             );
-            if (attached === false || targetSession !== ctx.getActiveSidebarSession()) {
-                return;
+            if (attached !== false && targetSession === ctx.getActiveSidebarSession()) {
+                navigationSucceeded = true;
             }
         } finally {
-            focusHistory.endProgrammaticNavigation(targetSession);
+            if (navigationSucceeded) {
+                focusHistory.endProgrammaticNavigation(targetSession);
+            } else {
+                focusHistory.abortProgrammaticNavigation(targetSession, lockToken, previousAnchor);
+            }
             syncFocusContext(ctx.getActiveSidebarSession());
         }
     };
@@ -276,8 +308,9 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
             return;
         }
 
+        const previousAnchor = getCurrentFocusAnchor(focusHistory, capturedSession);
         const targetEntry = focusHistory.navigate(direction, capturedSession, livenessResult);
-        await navigateAndAttach(capturedSession, targetEntry, emptyMessage);
+        await navigateAndAttach(capturedSession, targetEntry, emptyMessage, previousAnchor);
     };
 
     const handlePeekKeyAction = async (
@@ -974,7 +1007,7 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         if (!targetAgent) {
             let candidates: ParsedAgent[] = [];
             const snapshot = socketClient.isConnected
-                ? await socketClient.getSnapshot()
+                ? await socketClient.getSnapshot().catch(() => null)
                 : null;
             if (snapshot) {
                 const parsedWs = parseSnapshotWorkspaces(snapshot, os.homedir());
@@ -1007,7 +1040,7 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
             }
         }
 
-        if (!targetAgent || !isSafeCliTargetId(targetAgent)) {
+        if (!targetAgent || !isSafePeekTargetId(targetAgent)) {
             vscode.window.showInformationMessage(l10n.t('No active agent selected to inspect.'));
             return;
         }
@@ -1214,7 +1247,7 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
                 return;
             }
 
-            const items: Array<vscode.QuickPickItem & { index: number }> = [];
+            const items: Array<vscode.QuickPickItem & { index: number; entrySnapshot: FocusHistoryEntry }> = [];
             for (let i = entries.length - 1; i >= 0; i--) {
                 const entry = entries[i];
                 const isCurrent = i === summary.cursor;
@@ -1233,7 +1266,8 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
                     label: `${icon} ${entry.displayLabel}`,
                     description: descParts.join(' • '),
                     detail: new Date(entry.recordedAt).toLocaleTimeString(),
-                    index: i
+                    index: i,
+                    entrySnapshot: { ...entry }
                 });
             }
 
@@ -1250,11 +1284,30 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
                 return;
             }
 
-            const targetEntry = focusHistory.navigateToIndex(capturedSession, picked.index, livenessResult);
+            const previousAnchor = getCurrentFocusAnchor(focusHistory, capturedSession);
+            const currentEntries = focusHistory.getEntries(capturedSession);
+            const targetSnap = picked.entrySnapshot;
+            let reconciledIdx = currentEntries.findIndex((entry) =>
+                entry.target === targetSnap.target
+                && entry.isAgent === targetSnap.isAgent
+                && (entry.tabId ?? '') === (targetSnap.tabId ?? '')
+                && entry.recordedAt === targetSnap.recordedAt
+            );
+            if (reconciledIdx === -1) {
+                reconciledIdx = currentEntries.findIndex((entry) =>
+                    entry.target === targetSnap.target
+                    && entry.isAgent === targetSnap.isAgent
+                    && (entry.tabId ?? '') === (targetSnap.tabId ?? '')
+                );
+            }
+            const targetEntry = reconciledIdx !== -1
+                ? focusHistory.navigateToIndex(capturedSession, reconciledIdx, livenessResult)
+                : undefined;
             await navigateAndAttach(
                 capturedSession,
                 targetEntry,
-                l10n.t('Selected focus target is no longer active.')
+                l10n.t('Selected focus target is no longer active.'),
+                previousAnchor
             );
         }
     );

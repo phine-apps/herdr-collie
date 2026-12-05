@@ -1084,6 +1084,9 @@ export class AgentHUD implements vscode.Disposable {
         if (!dispatch || typeof text !== 'string') {
             return false;
         }
+        if (keys !== undefined && (!Array.isArray(keys) || keys.some(k => typeof k !== 'string' || k.length === 0))) {
+            return false;
+        }
         return await this.sendInputToAgent(dispatch.safeAgentId, text, keys, dispatch.targetSession, dispatch.socketOverride);
     }
 
