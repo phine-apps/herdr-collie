@@ -16,7 +16,8 @@ import {
 import {
     parseWorkspaces,
     parsePanes,
-    GitWorktreeInfo
+    GitWorktreeInfo,
+    ParsedAgent
 } from './parsers';
 import { HerdrSocketClient, getSessionSocketPath, validateSessionName } from './socketClient';
 import { setupConfigManager, reloadConfigForSessions, ConfigManagerHandle } from './configManager';
@@ -81,6 +82,64 @@ export {
     captureTerminalOutputWithClipboard,
     isHerdrRunningInTerminal
 };
+
+/**
+ * Cancels any stale snapshot settle timer for `targetSession` and records a non-programmatic
+ * Collie attach in `focusHistory`, syncing context keys when recorded on the active session.
+ */
+export function recordNonProgrammaticCollieAttach(params: {
+    focusHistory: FocusHistory;
+    focusHistoryCoordinator: FocusHistoryCoordinator;
+    target: string;
+    isAgent: boolean;
+    displayLabel: string;
+    targetSession: string;
+    activeSidebarSession: string;
+    targetWorkspaceId?: string;
+    targetTabId?: string;
+    activeSessionAgents?: readonly ParsedAgent[];
+    onRecordedActiveSession?: () => void;
+}): boolean {
+    const {
+        focusHistory,
+        focusHistoryCoordinator,
+        target,
+        isAgent,
+        displayLabel,
+        targetSession,
+        activeSidebarSession,
+        targetWorkspaceId,
+        targetTabId,
+        activeSessionAgents,
+        onRecordedActiveSession
+    } = params;
+
+    if (!target || focusHistory.isNavigatingProgrammatically(targetSession)) {
+        return false;
+    }
+
+    const inferredWsFromTarget = target.includes(':') ? target.split(':')[0] : undefined;
+    const activeSessionMatchWs = targetSession === activeSidebarSession
+        ? activeSessionAgents?.find(a => a.id === target)?.workspaceId
+        : undefined;
+    const resolvedWsId = isAgent
+        ? (targetWorkspaceId || activeSessionMatchWs || inferredWsFromTarget)
+        : (targetWorkspaceId || target);
+
+    focusHistoryCoordinator.cancelPending(targetSession);
+    const recorded = focusHistory.recordCollieAttach({
+        sessionName: targetSession,
+        target,
+        isAgent,
+        displayLabel: displayLabel || target,
+        ...(resolvedWsId ? { workspaceId: resolvedWsId } : {}),
+        ...(targetTabId ? { tabId: targetTabId } : {})
+    });
+    if (recorded && targetSession === activeSidebarSession) {
+        onRecordedActiveSession?.();
+    }
+    return recorded;
+}
 
 export function activate(context: vscode.ExtensionContext) {
     if (vscode.l10n?.bundle) {
@@ -940,26 +999,19 @@ export function activate(context: vscode.ExtensionContext) {
                         agentHUD.acknowledgeWorkspace(targetWorkspaceId || target);
                     }
                 }
-                if (target && !focusHistory.isNavigatingProgrammatically(targetSession)) {
-                    const inferredWsFromTarget = target.includes(':') ? target.split(':')[0] : undefined;
-                    const activeSessionMatchWs = targetSession === getActiveSidebarSession()
-                        ? agentHUD.getLatestEnrichedAgents().find(a => a.id === target)?.workspaceId
-                        : undefined;
-                    const resolvedWsId = isAgent
-                        ? (targetWorkspaceId || activeSessionMatchWs || inferredWsFromTarget)
-                        : (targetWorkspaceId || target);
-                    const recorded = focusHistory.recordCollieAttach({
-                        sessionName: targetSession,
-                        target,
-                        isAgent,
-                        displayLabel: displayLabel || target,
-                        ...(resolvedWsId ? { workspaceId: resolvedWsId } : {}),
-                        ...(targetTabId ? { tabId: targetTabId } : {})
-                    });
-                    if (recorded && targetSession === getActiveSidebarSession()) {
-                        syncFocusHistoryContext();
-                    }
-                }
+                recordNonProgrammaticCollieAttach({
+                    focusHistory,
+                    focusHistoryCoordinator,
+                    target,
+                    isAgent,
+                    displayLabel,
+                    targetSession,
+                    activeSidebarSession: getActiveSidebarSession(),
+                    targetWorkspaceId,
+                    targetTabId,
+                    activeSessionAgents: targetSession === getActiveSidebarSession() ? agentHUD.getLatestEnrichedAgents() : undefined,
+                    onRecordedActiveSession: syncFocusHistoryContext
+                });
             }
             return attached;
         },

@@ -18,8 +18,9 @@ import { createWorktree, resolveWorktreePath, listGitWorktrees } from '../../wor
 import { HerdrReviewController, HerdrReviewChangesProvider, getDiffCacheDir } from '../../reviewManager';
 import { resolveMainRepositoryRoot } from '../../gitContext';
 import { runGitCmd } from '../../executors';
-import { FocusHistory } from '../../focusHistory';
+import { FocusHistory, FocusHistoryCoordinator } from '../../focusHistory';
 import { AgentPeekProvider, buildAgentPeekUri } from '../../agentPeekProvider';
+import { recordNonProgrammaticCollieAttach } from '../../extension';
 
 describe('Command Handler Unit & Multi-Root Tests', () => {
     let originalRegisterCommand: any;
@@ -1199,5 +1200,67 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
         await registeredHandlers.get('herdr-collie.changePeekLines')!(buildAgentPeekUri('vscode', 'w1:p1'), 200);
         await registeredHandlers.get('herdr-collie.acknowledgeFromPeek')!(buildAgentPeekUri('vscode', 'w1:p1'));
         await registeredHandlers.get('herdr-collie.focusFromPeek')!(buildAgentPeekUri('vscode', 'w1:p1'));
+    });
+
+    it('recordNonProgrammaticCollieAttach cancels pending FocusHistoryCoordinator debounce before recording so stale snapshots cannot clobber new attaches', async () => {
+        const focusHistory = new FocusHistory();
+        const coordinator = new FocusHistoryCoordinator(focusHistory, 25);
+        let contextSynced = 0;
+
+        try {
+            // Seed initial focus and schedule a stale snapshot debounce for ws-old:p1
+            focusHistory.recordCollieAttach({
+                sessionName: 'vscode',
+                target: 'ws-old:p1',
+                isAgent: true,
+                displayLabel: 'claude [old]',
+                workspaceId: 'ws-old'
+            }, 1000);
+            coordinator.scheduleSnapshot(
+                {
+                    focused_workspace_id: 'ws-other',
+                    focused_pane_id: 'ws-other:p1',
+                    workspaces: [{ workspace_id: 'ws-other', label: 'other' }]
+                },
+                [
+                    {
+                        id: 'ws-other:p1',
+                        name: 'codex',
+                        status: 'working',
+                        statusType: 'working',
+                        statusIcon: '🟢',
+                        isWorking: true,
+                        isBlocked: false,
+                        workspaceId: 'ws-other',
+                        workspaceLabel: 'other'
+                    }
+                ],
+                'vscode'
+            );
+            expect(coordinator.hasPending('vscode')).to.be.true;
+
+            // User clicks workspace ws-new in Collie sidebar -> must cancel pending ws-other:p1 timer
+            const recorded = recordNonProgrammaticCollieAttach({
+                focusHistory,
+                focusHistoryCoordinator: coordinator,
+                target: 'ws-new',
+                isAgent: false,
+                displayLabel: 'new',
+                targetSession: 'vscode',
+                activeSidebarSession: 'vscode',
+                onRecordedActiveSession: () => { contextSynced++; }
+            });
+            expect(recorded).to.be.true;
+            expect(contextSynced).to.equal(1);
+            expect(coordinator.hasPending('vscode')).to.be.false;
+
+            // Wait past the 25ms settle window -> stale ws-other:p1 must NOT have fired onto ws-new
+            await new Promise(resolve => setTimeout(resolve, 60));
+            const entries = focusHistory.getEntries('vscode');
+            expect(entries.map(e => e.target)).to.deep.equal(['ws-old:p1', 'ws-new']);
+            expect(entries[1].coalescedFromWorkspaceId).to.equal('ws-new');
+        } finally {
+            coordinator.dispose();
+        }
     });
 });
