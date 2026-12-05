@@ -28,6 +28,12 @@ export interface MockTreeView {
     dispose(): void;
 }
 
+export interface MockOpenedTextDocumentRecord {
+    uri: any;
+    content: string;
+    lineCount: number;
+}
+
 export interface MockVscodeState {
     lastWarningMessage?: { message: string; items: string[] };
     lastInformationMessage?: { message: string; items: string[] };
@@ -43,6 +49,12 @@ export interface MockVscodeState {
     configurations: Map<string, any>;
     executedCommands: { command: string; args: any[] }[];
     workspaceDiagnostics: [any, any[]][];
+    registeredTextDocumentContentProviders: Map<string, any>;
+    openedTextDocuments: MockOpenedTextDocumentRecord[];
+    openTextDocuments: any[];
+    shownDocuments: any[];
+    closeTextDocumentListeners: Array<(doc: any) => void>;
+    activeTextEditor: any;
 }
 
 export const mockState: MockVscodeState = {
@@ -53,7 +65,13 @@ export const mockState: MockVscodeState = {
     treeViews: new Map(),
     configurations: new Map(),
     executedCommands: [],
-    workspaceDiagnostics: []
+    workspaceDiagnostics: [],
+    registeredTextDocumentContentProviders: new Map(),
+    openedTextDocuments: [],
+    openTextDocuments: [],
+    shownDocuments: [],
+    closeTextDocumentListeners: [],
+    activeTextEditor: undefined
 };
 
 export function defaultGetDiagnostics(uri?: any): any[] {
@@ -83,11 +101,30 @@ export function resetMockState(): void {
     mockState.configurations.clear();
     mockState.executedCommands = [];
     mockState.workspaceDiagnostics = [];
+    mockState.registeredTextDocumentContentProviders = new Map();
+    mockState.openedTextDocuments = [];
+    mockState.openTextDocuments = [];
+    mockState.shownDocuments = [];
+    mockState.closeTextDocumentListeners = [];
+    mockState.activeTextEditor = undefined;
     if (typeof mockVscode !== 'undefined' && mockVscode.languages) {
         mockVscode.languages.getDiagnostics = defaultGetDiagnostics;
     }
     if (typeof mockVscode !== 'undefined' && mockVscode.workspace) {
         mockVscode.workspace.isTrusted = true;
+    }
+    if (typeof mockVscode !== 'undefined' && mockVscode.window) {
+        const desc = Object.getOwnPropertyDescriptor(mockVscode.window, 'activeTextEditor');
+        if (!desc || !desc.get) {
+            Object.defineProperty(mockVscode.window, 'activeTextEditor', {
+                configurable: true,
+                enumerable: true,
+                get: () => mockState.activeTextEditor,
+                set: (editor: any) => {
+                    mockState.activeTextEditor = editor;
+                }
+            });
+        }
     }
 }
 
@@ -150,15 +187,123 @@ export class MockDataTransfer {
     }
 }
 
-export class MockUri {
-    constructor(public readonly fsPath: string) {}
-    get path(): string { return this.fsPath; }
-    get scheme(): string { return 'file'; }
-    static file(fsPath: string): MockUri {
-        return new MockUri(fsPath);
+function decodeUriComponentSafe(value: string): string {
+    if (!value) return '';
+    try {
+        return decodeURIComponent(value);
+    } catch {
+        return value;
     }
+}
+
+export class MockUri {
+    public readonly scheme: string;
+    public readonly authority: string;
+    public readonly fsPath: string;
+    public readonly path: string;
+    public readonly query: string;
+    public readonly fragment: string;
+
+    constructor(
+        fsPathOrPath: string,
+        scheme: string = 'file',
+        authority: string = '',
+        query: string = '',
+        fragment: string = ''
+    ) {
+        this.fsPath = fsPathOrPath;
+        this.path = fsPathOrPath;
+        this.scheme = scheme;
+        this.authority = authority;
+        this.query = query;
+        this.fragment = fragment;
+    }
+
+    static file(fsPath: string): MockUri {
+        return new MockUri(fsPath, 'file');
+    }
+
+    static from(components: {
+        scheme: string;
+        authority?: string;
+        path?: string;
+        query?: string;
+        fragment?: string;
+    }): MockUri {
+        return new MockUri(
+            components.path || '',
+            components.scheme,
+            components.authority || '',
+            components.query || '',
+            components.fragment || ''
+        );
+    }
+
+    static parse(value: string, strict?: boolean): MockUri {
+        const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):(?:\/\/([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/.exec(value);
+        if (!match) {
+            if (strict) {
+                throw new Error(`Invalid URI: ${value}`);
+            }
+            return new MockUri(value, '');
+        }
+        return new MockUri(
+            decodeUriComponentSafe(match[3] || ''),
+            match[1],
+            decodeUriComponentSafe(match[2] || ''),
+            decodeUriComponentSafe(match[4] || ''),
+            decodeUriComponentSafe(match[5] || '')
+        );
+    }
+
     static joinPath(base: MockUri, ...pathSegments: string[]): MockUri {
-        return new MockUri(path.join(base.fsPath, ...pathSegments));
+        const joined = base.scheme === 'file'
+            ? path.join(base.fsPath, ...pathSegments)
+            : path.posix.join(base.path, ...pathSegments);
+        return new MockUri(joined, base.scheme, base.authority, base.query, base.fragment);
+    }
+
+    with(change: {
+        scheme?: string | null;
+        authority?: string | null;
+        path?: string | null;
+        query?: string | null;
+        fragment?: string | null;
+    }): MockUri {
+        return new MockUri(
+            change.path === undefined ? this.path : (change.path ?? ''),
+            change.scheme === undefined ? this.scheme : (change.scheme ?? ''),
+            change.authority === undefined ? this.authority : (change.authority ?? ''),
+            change.query === undefined ? this.query : (change.query ?? ''),
+            change.fragment === undefined ? this.fragment : (change.fragment ?? '')
+        );
+    }
+
+    toString(_skipEncoding?: boolean): string {
+        let result = this.scheme ? `${this.scheme}:` : '';
+        if (this.authority || this.scheme === 'file' || this.scheme === 'herdr-peek') {
+            result += `//${this.authority}`;
+        }
+        result += this.path;
+        if (this.query) {
+            result += `?${this.query}`;
+        }
+        if (this.fragment) {
+            result += `#${this.fragment}`;
+        }
+        return result;
+    }
+
+    toJSON(): any {
+        return {
+            $mid: 1,
+            scheme: this.scheme,
+            authority: this.authority,
+            path: this.path,
+            query: this.query,
+            fragment: this.fragment,
+            fsPath: this.fsPath
+        };
     }
 }
 
@@ -384,10 +529,121 @@ export const mockVscode = {
             mockState.treeViews.set(viewId, view);
             return view;
         },
-        registerFileDecorationProvider: (_provider: any) => ({ dispose: () => {} })
+        registerFileDecorationProvider: (_provider: any) => ({ dispose: () => {} }),
+        get activeTextEditor() {
+            return mockState.activeTextEditor;
+        },
+        set activeTextEditor(editor: any) {
+            mockState.activeTextEditor = editor;
+        },
+        showTextDocument: async (docOrUri: any, options?: any): Promise<any> => {
+            const doc = docOrUri && typeof docOrUri.getText === 'function'
+                ? docOrUri
+                : await mockVscode.workspace.openTextDocument(docOrUri);
+            mockState.shownDocuments.push(doc);
+            const viewColumn = typeof options === 'number' ? options : (options?.viewColumn ?? 1);
+            const preserveFocus = typeof options === 'object' && options !== null ? Boolean(options.preserveFocus) : false;
+            const editor = {
+                document: doc,
+                selection: new MockRange(0, 0, 0, 0),
+                selections: [],
+                viewColumn
+            };
+            if (!preserveFocus) {
+                mockState.activeTextEditor = editor;
+            }
+            return editor;
+        }
     },
     workspace: {
         isTrusted: true,
+        get textDocuments() {
+            return mockState.openTextDocuments;
+        },
+        registerTextDocumentContentProvider: (scheme: string, provider: any) => {
+            mockState.registeredTextDocumentContentProviders.set(scheme, provider);
+            return {
+                dispose: () => {
+                    if (mockState.registeredTextDocumentContentProviders.get(scheme) === provider) {
+                        mockState.registeredTextDocumentContentProviders.delete(scheme);
+                    }
+                }
+            };
+        },
+        openTextDocument: async (uriOrPathOrOptions?: any): Promise<any> => {
+            let uri: any;
+            let explicitContent: string | undefined;
+            let explicitLanguage = 'plaintext';
+            if (typeof uriOrPathOrOptions === 'string') {
+                uri = MockUri.file(uriOrPathOrOptions);
+            } else if (uriOrPathOrOptions && typeof uriOrPathOrOptions === 'object' && 'scheme' in uriOrPathOrOptions) {
+                uri = uriOrPathOrOptions;
+            } else {
+                uri = MockUri.from({ scheme: 'untitled', path: 'Untitled-1' });
+                if (uriOrPathOrOptions && typeof uriOrPathOrOptions === 'object') {
+                    if (typeof uriOrPathOrOptions.content === 'string') {
+                        explicitContent = uriOrPathOrOptions.content;
+                    }
+                    if (typeof uriOrPathOrOptions.language === 'string') {
+                        explicitLanguage = uriOrPathOrOptions.language;
+                    }
+                }
+            }
+            const provider = mockState.registeredTextDocumentContentProviders.get(uri.scheme);
+            let content = explicitContent ?? '';
+            if (provider && typeof provider.provideTextDocumentContent === 'function') {
+                const provided = await provider.provideTextDocumentContent(uri, { isCancellationRequested: false });
+                if (typeof provided === 'string') {
+                    content = provided;
+                }
+            }
+            const lines = content ? content.split(/\r?\n/) : [''];
+            const lineCount = lines.length;
+            const doc = {
+                uri,
+                fileName: uri.fsPath || uri.path || '',
+                languageId: explicitLanguage,
+                version: 1,
+                isDirty: false,
+                isClosed: false,
+                lineCount,
+                getText: () => content,
+                lineAt: (lineOrPos: number | any) => {
+                    const idx = typeof lineOrPos === 'number' ? lineOrPos : (lineOrPos?.line ?? 0);
+                    const text = lines[idx] ?? '';
+                    return {
+                        lineNumber: idx,
+                        text,
+                        range: new MockRange(idx, 0, idx, text.length),
+                        rangeIncludingLineBreak: new MockRange(idx, 0, idx, text.length),
+                        firstNonWhitespaceCharacterIndex: text.search(/\S|$/),
+                        isEmptyOrWhitespace: text.trim().length === 0
+                    };
+                }
+            };
+            mockState.openedTextDocuments.push({ uri, content, lineCount });
+            const uriKey = typeof uri.toString === 'function' ? uri.toString() : String(uri);
+            const existingIdx = mockState.openTextDocuments.findIndex(
+                (d) => (typeof d?.uri?.toString === 'function' ? d.uri.toString() : String(d?.uri)) === uriKey
+            );
+            if (existingIdx >= 0) {
+                mockState.openTextDocuments[existingIdx] = doc;
+            } else {
+                mockState.openTextDocuments.push(doc);
+            }
+            return doc;
+        },
+        onDidCloseTextDocument: (listener: (doc: any) => void) => {
+            mockState.closeTextDocumentListeners.push(listener);
+            return {
+                dispose: () => {
+                    const idx = mockState.closeTextDocumentListeners.indexOf(listener);
+                    if (idx >= 0) {
+                        mockState.closeTextDocumentListeners.splice(idx, 1);
+                    }
+                }
+            };
+        },
         requestWorkspaceTrust: async (options?: any): Promise<boolean | undefined> => {
             mockState.requestWorkspaceTrustCalls.push(options);
             if (mockState.workspaceTrustRequestResponse === true) {

@@ -2129,4 +2129,110 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
             }
         });
     });
+
+    describe('Snapshot Hooks & Cross-Session Public Dispatch (Phase 2)', () => {
+        it('emits onDidUpdateSnapshot with snapshot, agents, and sessionName and updates getLatestRawAgents/getLatestSnapshot', async () => {
+            const client: any = {
+                on: () => {},
+                off: () => {},
+                isConnected: true,
+                getSnapshot: async () => ({
+                    focused_workspace_id: 'w1',
+                    focused_pane_id: 'w1:p1',
+                    workspaces: [{ workspace_id: 'w1', label: 'feat-auth' }],
+                    agents: [{ pane_id: 'w1:p1', name: 'claude', agent_status: 'working', workspace_id: 'w1' }]
+                })
+            };
+
+            const hud = new AgentHUD(client as unknown as HerdrSocketClient, () => 'vscode');
+            const updates: Array<{ snapshot: any; agents: any[]; sessionName: string }> = [];
+            hud.onDidUpdateSnapshot((ev) => updates.push(ev));
+
+            try {
+                await hud.refresh();
+                expect(updates).to.have.lengthOf(1);
+                expect(updates[0].sessionName).to.equal('vscode');
+                expect(updates[0].snapshot?.focused_pane_id).to.equal('w1:p1');
+                expect(updates[0].agents).to.have.lengthOf(1);
+                expect(updates[0].agents[0].id).to.equal('w1:p1');
+
+                expect(hud.getLatestSnapshot()?.focused_workspace_id).to.equal('w1');
+                expect(hud.getLatestRawAgents().map(a => a.id)).to.deep.equal(['w1:p1']);
+            } finally {
+                hud.dispose();
+            }
+        });
+
+        it('routes active-session public dispatch via socketClient and routes cross-session dispatch via CLI --session without hitting active socketClient', async () => {
+            const cp = require('child_process');
+            const origExecFile = cp.execFile;
+            const cliInvocations: string[][] = [];
+            const socketCalls: { keys: any[]; inputs: any[]; prompts: any[] } = {
+                keys: [],
+                inputs: [],
+                prompts: []
+            };
+
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                cliInvocations.push([...args]);
+                callback?.(null, '', '');
+                return {} as any;
+            };
+
+            const activeClient: any = {
+                on: () => {},
+                off: () => {},
+                isConnected: true,
+                getSnapshot: async () => null,
+                sendPaneKeys: async (paneId: string, keys: string[]) => {
+                    socketCalls.keys.push([paneId, keys]);
+                },
+                sendPaneInput: async (paneId: string, text: string, keys?: string[]) => {
+                    socketCalls.inputs.push([paneId, text, keys]);
+                },
+                sendAgentPrompt: async (agentId: string, prompt: string) => {
+                    socketCalls.prompts.push([agentId, prompt]);
+                }
+            };
+
+            const hud = new AgentHUD(activeClient as unknown as HerdrSocketClient, () => 'session-a');
+            try {
+                // Cross-session dispatch must NOT hit activeClient (session-a's socket)
+                expect(await hud.sendKeyActionToAgent('w2:p1', ['y', 'enter'], 'session-b')).to.be.true;
+                expect(await hud.sendReplyInputToAgent('w2:p1', 'proceed', ['enter'], 'session-b')).to.be.true;
+                expect(await hud.sendPromptToAgentPublic('w2:p1', 'run tests', '/tmp/wt', 'session-b')).to.be.true;
+
+                expect(socketCalls.keys).to.be.empty;
+                expect(socketCalls.inputs).to.be.empty;
+                expect(socketCalls.prompts).to.be.empty;
+                expect(cliInvocations).to.deep.equal([
+                    ['--session', 'session-b', 'pane', 'send-keys', 'w2:p1', 'y', 'enter'],
+                    ['--session', 'session-b', 'pane', 'send-text', 'w2:p1', 'proceed'],
+                    ['--session', 'session-b', 'pane', 'send-keys', 'w2:p1', 'enter'],
+                    ['--session', 'session-b', 'agent', 'prompt', 'w2:p1', 'run tests']
+                ]);
+
+                // Active-session dispatch (explicit or omitted sessionName) uses connected socketClient
+                cliInvocations.length = 0;
+                expect(await hud.sendKeyActionToAgent('w1:p1', ['n', 'enter'], 'session-a')).to.be.true;
+                expect(await hud.sendReplyInputToAgent('w1:p1', 'stop', ['enter'])).to.be.true;
+                expect(await hud.sendPromptToAgentPublic('w1:p1', 'status?')).to.be.true;
+
+                expect(cliInvocations).to.be.empty;
+                expect(socketCalls.keys).to.deep.equal([['w1:p1', ['n', 'enter']]]);
+                expect(socketCalls.inputs).to.deep.equal([['w1:p1', 'stop', ['enter']]]);
+                expect(socketCalls.prompts).to.deep.equal([['w1:p1', 'status?']]);
+
+                // Unsafe targets and invalid session names are rejected cleanly
+                expect(await hud.sendKeyActionToAgent('-evil', ['y'], 'session-b')).to.be.false;
+                expect(await hud.sendReplyInputToAgent('../bad', 'hi', ['enter'], 'session-b')).to.be.false;
+                expect(await hud.sendPromptToAgentPublic('w1:p1', 'hi', undefined, '../bad')).to.be.false;
+                expect(cliInvocations).to.be.empty;
+            } finally {
+                (cp as any).execFile = origExecFile;
+                hud.dispose();
+            }
+        });
+    });
 });
