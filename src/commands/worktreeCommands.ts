@@ -28,35 +28,64 @@ import {
     fetchFailingPrChecksWithLogs
 } from '../worktreeManager';
 import { HerdrWorkspaceTreeItem } from '../workspaceDragAndDrop';
-import { parseSnapshotWorkspaces, parseWorkspaces } from '../parsers';
+import { ParsedWorkspace, parsePanes, parseSnapshotWorkspaces, parseWorkspaces } from '../parsers';
 import { isSafeCliTargetId } from '../socketClient';
 import { ensureWorkspaceTrustedForAction } from '../workspaceTrust';
 import { CommandContext } from './types';
 
-async function resolveWorkspaceIdForPath(ctx: CommandContext, targetPath: string): Promise<string | undefined> {
+function findMatchingWorkspaceId(workspaces: ParsedWorkspace[], resolvedTarget: string): string | undefined {
+    const targetNorm = normalizePathForComparison(resolvedTarget);
+    if (!targetNorm) return undefined;
+
+    const exact = workspaces.find(
+        w => w.id && w.cwd && normalizePathForComparison(safeRealPath(w.cwd)) === targetNorm
+    );
+    if (exact) return exact.id;
+
+    const subMatches = workspaces
+        .filter(w => w.id && w.cwd && isSameOrSubPath(safeRealPath(w.cwd), resolvedTarget))
+        .sort((a, b) => normalizePathForComparison(safeRealPath(a.cwd)).length - normalizePathForComparison(safeRealPath(b.cwd)).length);
+    return subMatches[0]?.id;
+}
+
+async function resolveWorkspaceIdForPath(
+    ctx: CommandContext,
+    targetPath: string,
+    sessionName: string
+): Promise<string | undefined> {
     const resolvedTarget = safeRealPath(targetPath);
     const socketClient = ctx.getSocketClient();
-    if (socketClient?.isConnected) {
+    if (socketClient?.isConnected && ctx.getActiveSidebarSession() === sessionName) {
         try {
             const snapshot = await socketClient.getSnapshot();
             if (snapshot) {
                 const parsed = parseSnapshotWorkspaces(snapshot);
-                const match = parsed.find(w => w.cwd && isSameOrSubPath(resolvedTarget, safeRealPath(w.cwd)));
-                if (match?.id) return match.id;
+                const matchId = findMatchingWorkspaceId(parsed, resolvedTarget);
+                if (matchId) return matchId;
             }
         } catch {}
     }
 
-    const rawWs = await new Promise<string>((resolve) => {
-        execHerdr(
-            ['--session', ctx.getActiveSidebarSession(), 'workspace', 'list'],
-            { skipAutoStart: true },
-            (err, stdout) => resolve(!err && stdout ? stdout : '')
-        );
-    });
+    const [rawWs, rawPanes] = await Promise.all([
+        new Promise<string>((resolve) => {
+            execHerdr(
+                ['--session', sessionName, 'workspace', 'list'],
+                { skipAutoStart: true },
+                (err, stdout) => resolve(!err && stdout ? stdout : '')
+            );
+        }),
+        new Promise<string>((resolve) => {
+            execHerdr(
+                ['--session', sessionName, 'pane', 'list'],
+                { skipAutoStart: true },
+                (err, stdout) => resolve(!err && stdout ? stdout : '')
+            );
+        })
+    ]);
     if (!rawWs) return undefined;
-    const parsedWs = parseWorkspaces(rawWs, []);
-    return parsedWs.find(w => w.cwd && isSameOrSubPath(resolvedTarget, safeRealPath(w.cwd)))?.id;
+    const parsedPanes = parsePanes(rawPanes);
+    const parsedWs = parseWorkspaces(rawWs, parsedPanes);
+    return findMatchingWorkspaceId(parsedWs, resolvedTarget);
 }
 
 export function registerWorktreeCommands(context: vscode.ExtensionContext, ctx: CommandContext): void {
@@ -185,6 +214,7 @@ export function registerWorktreeCommands(context: vscode.ExtensionContext, ctx: 
 
     const removeWorktreeDisposable = vscode.commands.registerCommand('herdr-collie.removeWorktree', async (item?: HerdrWorkspaceTreeItem) => {
         if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
+        const sessionName = ctx.getActiveSidebarSession();
         let targetPath = item?.cwd;
         let targetId = item?.rawId || (item?.id ? item.id.split(':')[0] : undefined);
         let targetLabel = item?.label || 'Worktree';
@@ -230,7 +260,7 @@ export function registerWorktreeCommands(context: vscode.ExtensionContext, ctx: 
             );
             if (confirm !== closeBtn) return;
             if (targetId && isSafeCliTargetId(targetId)) {
-                execHerdr(['--session', ctx.getActiveSidebarSession(), 'workspace', 'close', targetId], { skipAutoStart: true }, () => {
+                execHerdr(['--session', sessionName, 'workspace', 'close', targetId], { skipAutoStart: true }, () => {
                     ctx.refreshAllProviders();
                 });
             }
@@ -247,12 +277,12 @@ export function registerWorktreeCommands(context: vscode.ExtensionContext, ctx: 
 
         try {
             if (!targetId) {
-                targetId = await resolveWorkspaceIdForPath(ctx, targetPath);
+                targetId = await resolveWorkspaceIdForPath(ctx, targetPath, sessionName);
             }
             const resolvedCloseId = targetId;
             if (resolvedCloseId && isSafeCliTargetId(resolvedCloseId)) {
                 await new Promise<void>((resolve) => {
-                    execHerdr(['--session', ctx.getActiveSidebarSession(), 'workspace', 'close', resolvedCloseId], { skipAutoStart: true }, (err) => {
+                    execHerdr(['--session', sessionName, 'workspace', 'close', resolvedCloseId], { skipAutoStart: true }, (err) => {
                         if (err) {
                             console.warn('[herdr-collie] Failed to close Herdr workspace before removing worktree:', err);
                         }

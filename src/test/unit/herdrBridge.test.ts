@@ -594,4 +594,115 @@ describe('herdrBridge Unit Tests', () => {
             }
         }
     });
+
+    it('extracts "default" from "Herdr" and session name from "Herdr Workspace/Agent (<session>): ..." in restoreTerminalIfNeeded', async function() {
+        this.timeout(5000);
+        const cases: Array<{ name: string; expectedSession: string; expectedCmd: string }> = [
+            { name: 'Herdr', expectedSession: 'default', expectedCmd: 'herdr' },
+            { name: 'Herdr Workspace (work): app', expectedSession: 'work', expectedCmd: 'herdr --session work' },
+            { name: 'Herdr Agent (ops): claude', expectedSession: 'ops', expectedCmd: 'herdr --session ops' },
+            { name: 'Herdr Workspace: app', expectedSession: 'default', expectedCmd: 'herdr' }
+        ];
+
+        for (const c of cases) {
+            const sentTexts: string[] = [];
+            const startedSessions: Array<string | undefined> = [];
+            const mockTerminal: any = {
+                name: c.name,
+                exitStatus: undefined,
+                processId: Promise.resolve(undefined),
+                sendText: (text: string) => sentTexts.push(text),
+                show: () => {},
+                dispose: () => {}
+            };
+            (mockVscode.window as any).terminals = [mockTerminal];
+
+            const bridge = createTerminalBridge(() => {}, {
+                ensureServerRunning: async (session) => {
+                    startedSessions.push(session);
+                    return true;
+                },
+                isHerdrRunning: async () => false
+            });
+            try {
+                await bridge.restoreTerminalIfNeeded('vscode', mockTerminal);
+                await new Promise(resolve => setTimeout(resolve, 650));
+                expect(startedSessions, `session for "${c.name}"`).to.deep.equal([c.expectedSession]);
+                expect(sentTexts, `command for "${c.name}"`).to.deep.equal([c.expectedCmd]);
+            } finally {
+                bridge.dispose();
+            }
+        }
+    });
+
+    it('aborts in-flight restoreTerminalIfNeeded when openOrAttachTerminal cancels during async awaits and re-checks before sendText', async () => {
+        // 1. Async race: openOrAttachTerminal cancels restore while restoreTerminalIfNeeded is awaiting ensureServerRunning
+        const sentTextsRace: string[] = [];
+        const raceTerminal: any = {
+            name: 'Herdr (vscode)',
+            exitStatus: undefined,
+            processId: Promise.resolve(undefined),
+            sendText: (text: string) => sentTextsRace.push(text),
+            show: () => {},
+            dispose: () => {}
+        };
+        (mockVscode.window as any).terminals = [raceTerminal];
+
+        let releaseRestoreServer!: (v: boolean) => void;
+        let serverCalls = 0;
+        const bridgeRace = createTerminalBridge(() => {}, {
+            ensureServerRunning: () => {
+                serverCalls++;
+                if (serverCalls === 1) {
+                    return new Promise<boolean>((resolve) => {
+                        releaseRestoreServer = resolve;
+                    });
+                }
+                return Promise.resolve(true);
+            },
+            isHerdrRunning: async () => false
+        });
+
+        try {
+            const restorePromise = bridgeRace.restoreTerminalIfNeeded('vscode', raceTerminal);
+            // Allow restoreTerminalIfNeeded to advance into await ensureServerRunning
+            await new Promise(resolve => setTimeout(resolve, 20));
+            // Concurrently user invokes openOrAttachTerminal on the same terminal
+            await bridgeRace.openOrAttachTerminal('w1', false, 'App', 'vscode');
+            // Now restoreTerminalIfNeeded's ensureServerRunning resolves
+            releaseRestoreServer(true);
+            await restorePromise;
+            await new Promise(resolve => setTimeout(resolve, 700));
+            expect(sentTextsRace).to.deep.equal(['herdr --session vscode']);
+        } finally {
+            bridgeRace.dispose();
+        }
+
+        // 2. Re-check isHerdrRunning before sendText after 600ms delay
+        const sentTextsRecheck: string[] = [];
+        const recheckTerminal: any = {
+            name: 'Herdr (vscode)',
+            exitStatus: undefined,
+            processId: Promise.resolve(undefined),
+            sendText: (text: string) => sentTextsRecheck.push(text),
+            show: () => {},
+            dispose: () => {}
+        };
+        (mockVscode.window as any).terminals = [recheckTerminal];
+
+        let herdrRunning = false;
+        const bridgeRecheck = createTerminalBridge(() => {}, {
+            ensureServerRunning: async () => true,
+            isHerdrRunning: async () => herdrRunning
+        });
+        try {
+            await bridgeRecheck.restoreTerminalIfNeeded('vscode', recheckTerminal);
+            // Simulate Herdr starting before the 600ms shell delay completes
+            herdrRunning = true;
+            await new Promise(resolve => setTimeout(resolve, 700));
+            expect(sentTextsRecheck).to.be.empty;
+        } finally {
+            bridgeRecheck.dispose();
+        }
+    });
 });

@@ -222,7 +222,9 @@ export async function scanWorktreeFileConflicts(
 
     const realRepoRoot = safeRealPath(repoRoot);
     const mainWt = activeWorktrees.find(w => w.isMain || safeRealPath(w.worktree) === realRepoRoot) || activeWorktrees[0];
-    const mainBranch = mainWt?.branch || await getCurrentGitBranch(repoRoot).catch(() => undefined);
+    const rawMainBranch = mainWt?.branch || await getCurrentGitBranch(repoRoot).catch(() => undefined);
+    const mainBranch = rawMainBranch && rawMainBranch !== 'HEAD' ? rawMainBranch : undefined;
+    const baseBranchHint = mainBranch || mainWt?.head;
 
     const allWorktreePaths = activeWorktrees.map(w => w.worktree);
     const perWorktreeResults = await Promise.all(
@@ -252,7 +254,7 @@ export async function scanWorktreeFileConflicts(
                     };
                 }
 
-                const mergeBase = await resolveWorktreeMergeBase(wt.worktree, mainBranch, branchName);
+                const mergeBase = await resolveWorktreeMergeBase(wt.worktree, baseBranchHint, branchName);
                 const branchChanges = await getWorktreeChangedFiles(wt.worktree, mergeBase.baseRef);
                 return {
                     worktreePath: wt.worktree,
@@ -282,7 +284,7 @@ export async function scanWorktreeFileConflicts(
     const conflicts = detectOverlappingFileTouches(perWorktreeResults);
     return {
         repoRoot,
-        baseBranch: mainBranch,
+        baseBranch: baseBranchHint,
         worktreeCount: activeWorktrees.length,
         worktreePaths: activeWorktrees.map(w => w.worktree),
         conflicts,

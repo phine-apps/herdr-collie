@@ -224,5 +224,40 @@ describe('terminalShellManager Unit Tests', () => {
                 monitor.dispose();
             }
         });
+
+        it('does not emit unhandledRejection when fallback execution.read() rejects after 150ms timeout', async () => {
+            const unhandled: unknown[] = [];
+            const onUnhandled = (reason: unknown) => {
+                unhandled.push(reason);
+            };
+            process.on('unhandledRejection', onUnhandled);
+
+            const monitor = new TerminalShellMonitor(async () => true);
+            try {
+                mockState.configurations.set('herdr-collie.terminal.failureAction', 'statusbar');
+                const terminal = { name: 'zsh' } as any;
+                const execution = {
+                    commandLine: { value: 'pnpm test' },
+                    read: () => ({
+                        async *[Symbol.asyncIterator]() {
+                            await new Promise(resolve => setTimeout(resolve, 180));
+                            throw new Error('late stream rejection');
+                        }
+                    })
+                };
+
+                // Intentionally skip handleExecutionStart to exercise fallback collectTask
+                const record = await monitor.handleExecutionEnd({ terminal, execution, exitCode: 1 });
+                expect(record).to.exist;
+                expect(record?.failed).to.be.true;
+
+                // Wait past the 180ms rejection + event loop turn
+                await new Promise(resolve => setTimeout(resolve, 80));
+                expect(unhandled).to.have.lengthOf(0);
+            } finally {
+                process.off('unhandledRejection', onUnhandled);
+                monitor.dispose();
+            }
+        });
     });
 });

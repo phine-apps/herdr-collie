@@ -204,6 +204,9 @@ export function activate(context: vscode.ExtensionContext) {
     // Only auto-start daemon on startup when opt-in `autoStartServer` is enabled;
     // otherwise connect passively only if an active session socket already exists.
     const initialTrusted = isWorkspaceTrusted(vscode);
+    if (initialTrusted) {
+        ensureConfigManagerInitialized();
+    }
     const shouldAutoStartOnActivation = initialTrusted && isAutoStartServerEnabled();
     const shouldConnectOnActivation = initialTrusted && (shouldAutoStartOnActivation || hasExistingSessionSocket(initialSession));
 
@@ -857,6 +860,7 @@ export function activate(context: vscode.ExtensionContext) {
             vscode.workspace.onDidGrantWorkspaceTrust(() => {
                 const previousSession = activeSidebarSession;
                 const currentSession = getSessionName();
+                ensureConfigManagerInitialized();
                 reviewChangesProvider.refresh();
                 const autoStart = isAutoStartServerEnabled();
                 if (autoStart || hasExistingSessionSocket(currentSession)) {

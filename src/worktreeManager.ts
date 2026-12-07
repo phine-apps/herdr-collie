@@ -743,6 +743,7 @@ export async function verifyWorktreeMerge(
     let hasConflicts = false;
     let conflictingFiles: string[] = [];
     let errorDetails: string | undefined;
+    let mergeCheckFailed = false;
 
     try {
         await runGitCmd(['merge-tree', '--write-tree', 'HEAD', branchName], repoRoot);
@@ -758,20 +759,29 @@ export async function verifyWorktreeMerge(
                 const mergeBase = (await runGitCmd(['merge-base', 'HEAD', branchName], repoRoot)).trim();
                 if (mergeBase) {
                     const classicOut = await runGitCmd(['merge-tree', mergeBase, 'HEAD', branchName], repoRoot);
-                    if (classicOut.includes('<<<<<<<') || classicOut.includes('changed in both')) {
+                    if (
+                        classicOut.includes('<<<<<<<') ||
+                        classicOut.includes('changed in both') ||
+                        classicOut.includes('removed in local') ||
+                        classicOut.includes('removed in remote')
+                    ) {
                         hasConflicts = true;
                         errorDetails = 'Merge conflict detected between HEAD and ' + branchName;
                     }
+                } else {
+                    mergeCheckFailed = true;
+                    errorDetails = msg.trim() || 'Failed to determine merge base';
                 }
-            } catch {
-                // Ignore fallback failure
+            } catch (fallbackErr: unknown) {
+                mergeCheckFailed = true;
+                errorDetails = msg.trim() || getErrorMessage(fallbackErr) || 'Merge verification failed';
             }
         }
     }
 
     const hasUncommittedWorktreeChanges = uncommittedFiles.length > 0;
     return {
-        canMerge: !hasUncommittedWorktreeChanges && !hasConflicts,
+        canMerge: !hasUncommittedWorktreeChanges && !hasConflicts && !mergeCheckFailed,
         hasUncommittedWorktreeChanges,
         uncommittedFiles,
         hasConflicts,
@@ -825,19 +835,24 @@ async function resolveWorktreeMergeBaseSafe(
     baseBranchHint?: string,
     branchName?: string
 ): Promise<{ baseRef: string; baseLabel: string; baseBranch?: string }> {
+    const normalizedHint =
+        baseBranchHint && baseBranchHint.trim() && baseBranchHint.trim() !== 'HEAD'
+            ? baseBranchHint.trim()
+            : undefined;
+
     if (vscode) {
         try {
             // eslint-disable-next-line @typescript-eslint/no-var-requires
             const mod = require('./reviewManager');
             if (mod && typeof mod.resolveWorktreeMergeBase === 'function') {
-                return await mod.resolveWorktreeMergeBase(worktreePath, baseBranchHint, branchName);
+                return await mod.resolveWorktreeMergeBase(worktreePath, normalizedHint, branchName);
             }
         } catch {
             // Fall through to lightweight git fallback
         }
     }
 
-    const candidates = [baseBranchHint, 'main', 'master', 'origin/main', 'origin/master', 'develop']
+    const candidates = [normalizedHint, 'main', 'master', 'origin/main', 'origin/master', 'develop']
         .filter((c): c is string => Boolean(c && c !== branchName));
     for (const candidate of candidates) {
         try {
@@ -851,7 +866,7 @@ async function resolveWorktreeMergeBaseSafe(
             // Try next candidate
         }
     }
-    return { baseRef: 'HEAD', baseLabel: 'HEAD', baseBranch: baseBranchHint };
+    return { baseRef: 'HEAD', baseLabel: 'HEAD', baseBranch: normalizedHint };
 }
 
 function collectWorkspaceErrorsSafe(worktreePath: string): { totalErrors: number } {
@@ -939,7 +954,20 @@ export async function collectWorktreeScorecardMap(
         return result;
     }
 
-    const baseBranchHint = await getCurrentGitBranch(repoRoot).catch(() => undefined);
+    const rawBranch = await getCurrentGitBranch(repoRoot).catch(() => undefined);
+    let baseBranchHint = rawBranch && rawBranch !== 'HEAD' ? rawBranch : undefined;
+    if (!baseBranchHint) {
+        const worktrees = await listGitWorktrees(repoRoot).catch(() => [] as GitWorktreeInfo[]);
+        const realRepoRoot = fs.existsSync(repoRoot) ? fs.realpathSync(repoRoot) : repoRoot;
+        const mainWt = worktrees.find(
+            w => w.isMain || (fs.existsSync(w.worktree) && fs.realpathSync(w.worktree) === realRepoRoot)
+        );
+        baseBranchHint =
+            mainWt?.head ||
+            (await runGitCmd(['rev-parse', '--verify', '--quiet', 'HEAD'], repoRoot)
+                .then(s => s.trim() || undefined)
+                .catch(() => undefined));
+    }
     const entries = await Promise.all(
         candidates
             .filter(c => Boolean(c.worktree && c.branch))
@@ -1383,15 +1411,42 @@ export async function createHerdrWorkspace(options: CreateHerdrWorkspaceOptions)
             const parsedPanes = parsePanes(rawPanes);
             const parsedWorkspaces = parseWorkspaces(rawWorkspaces, parsedPanes);
 
-            const matchedWorkspace = parsedWorkspaces.find(ws =>
-                (workspaceId && ws.id === workspaceId)
-                || (label && ws.label === label)
-                || (ws.cwd && path.resolve(ws.cwd) === path.resolve(cwd))
-            );
+            const findLastWorkspace = (
+                pred: (ws: (typeof parsedWorkspaces)[number]) => boolean
+            ): (typeof parsedWorkspaces)[number] | undefined => {
+                for (let i = parsedWorkspaces.length - 1; i >= 0; i--) {
+                    if (pred(parsedWorkspaces[i])) {
+                        return parsedWorkspaces[i];
+                    }
+                }
+                return undefined;
+            };
+
+            let matchedWorkspace = workspaceId
+                ? parsedWorkspaces.find(ws => ws.id === workspaceId)
+                : undefined;
+
+            if (!matchedWorkspace && !workspaceId) {
+                const resolvedCwd = path.resolve(cwd);
+                const matchesCwd = (ws: (typeof parsedWorkspaces)[number]) =>
+                    Boolean(ws.cwd && path.resolve(ws.cwd) === resolvedCwd);
+
+                if (label) {
+                    matchedWorkspace =
+                        findLastWorkspace(ws => ws.label === label && matchesCwd(ws)) ||
+                        findLastWorkspace(ws => ws.label === label);
+                }
+                if (!matchedWorkspace) {
+                    matchedWorkspace = findLastWorkspace(matchesCwd);
+                }
+            }
 
             if (matchedWorkspace) {
                 workspaceId = matchedWorkspace.id;
-                const matchedPane = parsedPanes.find(p => p.workspaceId === matchedWorkspace.id);
+            }
+            const targetWorkspaceId = matchedWorkspace?.id || workspaceId;
+            if (targetWorkspaceId) {
+                const matchedPane = parsedPanes.find(p => p.workspaceId === targetWorkspaceId);
                 if (matchedPane) {
                     rootPaneId = matchedPane.id;
                 }

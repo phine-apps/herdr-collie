@@ -520,21 +520,28 @@ export class FocusHistory {
         }
 
         const liveCheck = isTargetLive ?? (() => true);
+        const current = stack.entries[stack.cursor];
         if (direction === 'back') {
             if (stack.cursor === 0) {
                 return undefined;
             }
             for (let i = stack.cursor - 1; i >= 0; i--) {
-                if (liveCheck(stack.entries[i])) {
-                    const deadCount = stack.cursor - 1 - i;
-                    if (deadCount > 0) {
-                        stack.entries.splice(i + 1, deadCount);
-                    }
-                    stack.cursor = i;
-                    return { ...stack.entries[stack.cursor] };
+                const candidate = stack.entries[i];
+                if (!liveCheck(candidate)) {
+                    continue;
                 }
+                if (isSameFocusTarget(candidate, current)) {
+                    this.mergeDuplicateEntryMetadata(current, candidate);
+                    continue;
+                }
+                const removeCount = stack.cursor - 1 - i;
+                if (removeCount > 0) {
+                    stack.entries.splice(i + 1, removeCount);
+                }
+                stack.cursor = i;
+                return { ...stack.entries[stack.cursor] };
             }
-            // All prior entries are dead; prune them while keeping cursor on the current entry.
+            // All prior entries are dead or collapsed duplicates; prune them while keeping cursor on the current entry.
             stack.entries.splice(0, stack.cursor);
             stack.cursor = 0;
             return undefined;
@@ -544,14 +551,20 @@ export class FocusHistory {
             return undefined;
         }
         for (let i = stack.cursor + 1; i < stack.entries.length; i++) {
-            if (liveCheck(stack.entries[i])) {
-                const deadCount = i - stack.cursor - 1;
-                if (deadCount > 0) {
-                    stack.entries.splice(stack.cursor + 1, deadCount);
-                }
-                stack.cursor += 1;
-                return { ...stack.entries[stack.cursor] };
+            const candidate = stack.entries[i];
+            if (!liveCheck(candidate)) {
+                continue;
             }
+            if (isSameFocusTarget(candidate, current)) {
+                this.mergeDuplicateEntryMetadata(current, candidate);
+                continue;
+            }
+            const removeCount = i - stack.cursor - 1;
+            if (removeCount > 0) {
+                stack.entries.splice(stack.cursor + 1, removeCount);
+            }
+            stack.cursor += 1;
+            return { ...stack.entries[stack.cursor] };
         }
         stack.entries.splice(stack.cursor + 1);
         return undefined;
@@ -580,6 +593,7 @@ export class FocusHistory {
             } else if (index === stack.cursor) {
                 stack.cursor = Math.min(stack.cursor, stack.entries.length - 1);
             }
+            this.deduplicateAdjacentEntries(stack);
             return undefined;
         }
 
@@ -694,6 +708,39 @@ export class FocusHistory {
         return this.collapseDuplicateTopEntry(stack) ? 'collapsed' : 'upgraded';
     }
 
+    private mergeDuplicateEntryMetadata(target: FocusHistoryEntry, source: FocusHistoryEntry): void {
+        enrichEntryMetadata(target, source);
+        if (!target.coalescedFromWorkspaceId && source.coalescedFromWorkspaceId) {
+            target.coalescedFromWorkspaceId = source.coalescedFromWorkspaceId;
+        }
+    }
+
+    private deduplicateAdjacentEntries(stack: SessionStackState): void {
+        if (stack.entries.length <= 1) {
+            return;
+        }
+        const deduped: FocusHistoryEntry[] = [];
+        let newCursor = stack.cursor;
+        for (let i = 0; i < stack.entries.length; i++) {
+            const entry = stack.entries[i];
+            const prev = deduped[deduped.length - 1];
+            if (prev && isSameFocusTarget(prev, entry)) {
+                this.mergeDuplicateEntryMetadata(prev, entry);
+                if (i <= stack.cursor) {
+                    newCursor -= 1;
+                }
+            } else {
+                deduped.push(entry);
+            }
+        }
+        stack.entries = deduped;
+        if (deduped.length === 0) {
+            stack.cursor = -1;
+        } else if (stack.cursor >= 0) {
+            stack.cursor = Math.max(0, Math.min(newCursor, deduped.length - 1));
+        }
+    }
+
     private collapseDuplicateTopEntry(stack: SessionStackState): boolean {
         if (stack.cursor <= 0 || stack.cursor !== stack.entries.length - 1) {
             return false;
@@ -703,10 +750,7 @@ export class FocusHistory {
         if (!isSameFocusTarget(prev, top)) {
             return false;
         }
-        enrichEntryMetadata(prev, top);
-        if (!prev.coalescedFromWorkspaceId && top.coalescedFromWorkspaceId) {
-            prev.coalescedFromWorkspaceId = top.coalescedFromWorkspaceId;
-        }
+        this.mergeDuplicateEntryMetadata(prev, top);
         stack.entries.pop();
         stack.cursor = stack.entries.length - 1;
         return true;

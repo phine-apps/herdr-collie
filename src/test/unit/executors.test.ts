@@ -324,6 +324,49 @@ describe('executors Unit Tests', () => {
                 net.createConnection = origCreateConn;
             }
         });
+
+        it('times out hanging socket probes in ensureSessionServerRunning without deadlocking activeServerStartPromises', async () => {
+            const net = require('net');
+            const { EventEmitter } = require('events');
+            const origCreateConn = net.createConnection;
+            const origSpawn = cp.spawn;
+            let destroyCount = 0;
+
+            // Mock socket that never emits 'connect' or 'error' (and also omit setTimeout to verify timer fallback)
+            net.createConnection = () => {
+                const sock: any = new EventEmitter();
+                sock.destroy = () => {
+                    destroyCount++;
+                };
+                return sock;
+            };
+            (cp as any).spawn = () => {
+                const child: any = new EventEmitter();
+                child.unref = () => {};
+                process.nextTick(() => child.emit('error', new Error('spawn failed')));
+                return child;
+            };
+
+            const sessionName = `hung-probe-${Date.now()}`;
+            try {
+                const firstResult = await Promise.race([
+                    ensureSessionServerRunning(sessionName),
+                    new Promise<string>((_, reject) => setTimeout(() => reject(new Error('ensureSessionServerRunning deadlocked')), 1500))
+                ]);
+                expect(firstResult).to.be.false;
+                expect(destroyCount).to.be.greaterThan(0);
+
+                // Second call for the same session must not deadlock in activeServerStartPromises
+                const secondResult = await Promise.race([
+                    ensureSessionServerRunning(sessionName),
+                    new Promise<string>((_, reject) => setTimeout(() => reject(new Error('second call deadlocked')), 1500))
+                ]);
+                expect(secondResult).to.be.false;
+            } finally {
+                net.createConnection = origCreateConn;
+                (cp as any).spawn = origSpawn;
+            }
+        });
     });
 });
 

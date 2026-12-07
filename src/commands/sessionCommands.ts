@@ -840,6 +840,7 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         const targetId = item.rawId || (item.id ? item.id.split(':')[0] : '');
         if (!isSafeCliTargetId(targetId)) return;
 
+        const sessionName = ctx.getActiveSidebarSession();
         const currentLabel = item.label.replace('★ ', '').replace(/\(\d+ panes\)/, '').trim();
 
         const newLabel = await vscode.window.showInputBox({
@@ -851,7 +852,7 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         const trimmedLabel = newLabel?.trim();
         if (!trimmedLabel || trimmedLabel.startsWith('-')) return;
 
-        execHerdr(['--session', ctx.getActiveSidebarSession(), 'workspace', 'rename', targetId, trimmedLabel], (error) => {
+        execHerdr(['--session', sessionName, 'workspace', 'rename', targetId, trimmedLabel], (error) => {
             if (error) {
                 vscode.window.showErrorMessage(l10n.t('Failed to rename workspace: {0}', error.message));
                 return;
@@ -865,6 +866,7 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         if (!item) return;
         const targetId = item.rawId || (item.id ? item.id.split(':')[0] : '');
         if (!isSafeCliTargetId(targetId)) return;
+        const sessionName = ctx.getActiveSidebarSession();
         const closeBtn = l10n.t('Close Workspace');
         const confirm = await vscode.window.showWarningMessage(
             l10n.t('Are you sure you want to close workspace "{0}"? All running panes inside it will be terminated.', item.label || targetId),
@@ -874,7 +876,7 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
 
         if (confirm !== closeBtn) return;
 
-        execHerdr(['--session', ctx.getActiveSidebarSession(), 'workspace', 'close', targetId], { skipAutoStart: true }, (error) => {
+        execHerdr(['--session', sessionName, 'workspace', 'close', targetId], { skipAutoStart: true }, (error) => {
             if (error) {
                 vscode.window.showErrorMessage(l10n.t('Failed to close workspace: {0}', error.message));
                 return;

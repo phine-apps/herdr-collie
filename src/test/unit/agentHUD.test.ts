@@ -2234,5 +2234,83 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
                 hud.dispose();
             }
         });
+
+        it('clears cached snapshot/agents and invalidates in-flight refresh() on socket disconnect', async () => {
+            const { EventEmitter } = require('events');
+            const cp = require('child_process');
+            const origExecFile = cp.execFile;
+            (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                callback?.(new Error('server_not_running'), '', 'error: server_not_running');
+                return {} as any;
+            };
+
+            let resolveInflight!: (snap: any) => void;
+            let callCount = 0;
+            const emitterClient: any = new EventEmitter();
+            emitterClient.isConnected = true;
+            emitterClient.getSnapshot = () => {
+                callCount++;
+                if (callCount === 1) {
+                    return Promise.resolve({
+                        focused_workspace_id: 'w1',
+                        agents: [
+                            { pane_id: 'w1:p1', name: 'claude', agent_status: 'working', workspace_id: 'w1' },
+                            { pane_id: 'w1:p2', name: 'err-bot', agent_status: 'error', workspace_id: 'w1' }
+                        ]
+                    });
+                }
+                return new Promise(resolve => { resolveInflight = resolve; });
+            };
+
+            const hud = new AgentHUD(emitterClient as unknown as HerdrSocketClient, () => 'vscode');
+            try {
+                // 1. Initial refresh populates cached state
+                await hud.refresh();
+                expect(hud.getLatestSnapshot()).to.not.be.null;
+                expect(hud.getLatestRawAgents()).to.have.lengthOf(2);
+                expect(hud.getLatestEnrichedAgents()).to.have.lengthOf(2);
+                expect(hud.getUrgentCount()).to.equal(1);
+
+                // 2. Start an in-flight refresh, then emit socket disconnect before it resolves
+                const inflight = hud.refresh();
+                emitterClient.isConnected = false;
+                emitterClient.emit('disconnect');
+
+                expect(hud.getLatestSnapshot()).to.be.null;
+                expect(hud.getLatestRawAgents()).to.deep.equal([]);
+                expect(hud.getLatestEnrichedAgents()).to.deep.equal([]);
+                expect(hud.getUnacknowledgedAgents()).to.deep.equal([]);
+                expect(hud.getUrgentCount()).to.equal(0);
+                expect(mockState.statusBarItems[0].text).to.equal('$(hubot) Herdr');
+
+                // Calling acknowledgeAgent after disconnect must NOT resurrect stale cached agents
+                expect(hud.acknowledgeAgent('w1:p2')).to.be.false;
+                expect(hud.getLatestEnrichedAgents()).to.deep.equal([]);
+                expect(mockState.statusBarItems[0].text).to.equal('$(hubot) Herdr');
+
+                // Resolving the pre-disconnect in-flight refresh must NOT overwrite cleared disconnected state
+                resolveInflight({
+                    focused_workspace_id: 'w1',
+                    agents: [
+                        { pane_id: 'w1:p1', name: 'stale-blocker', agent_status: 'blocked', workspace_id: 'w1' }
+                    ]
+                });
+                await inflight;
+
+                expect(hud.getLatestSnapshot()).to.be.null;
+                expect(hud.getLatestRawAgents()).to.deep.equal([]);
+                expect(hud.getLatestEnrichedAgents()).to.deep.equal([]);
+                expect(hud.getBlockedCount()).to.equal(0);
+                expect(mockState.statusBarItems[0].text).to.equal('$(hubot) Herdr');
+
+                // jumpToNextAttention after disconnect must not return stale agents
+                const nextJump = await hud.jumpToNextAttention();
+                expect(nextJump).to.be.undefined;
+            } finally {
+                (cp as any).execFile = origExecFile;
+                hud.dispose();
+            }
+        });
     });
 });

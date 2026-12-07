@@ -1382,4 +1382,195 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
             (mockVscode.window as any).showQuickPick = origShowQuickPick;
         }
     });
+
+    it('resolveWorkspaceIdForPath in removeWorktree prefers exact/subpath worktree workspace over ancestor main repo and populates cwd via pane list fallback', async () => {
+        const mainRepoDir = await createTempGitRepo('main');
+        const wtPath = path.join(mainRepoDir, '.worktrees', 'feat-nested-close');
+        await createWorktree(mainRepoDir, 'feat/nested-close', wtPath, 'main');
+        const wtSubdir = path.join(wtPath, 'packages', 'sub');
+        fs.mkdirSync(wtSubdir, { recursive: true });
+
+        const realExecFile = cp.execFile;
+        const herdrCalls: string[][] = [];
+        let socketConnected = true;
+        let snapshotData: any = {
+            workspaces: [
+                { workspace_id: 'ws-main', label: 'main' },
+                { workspace_id: 'ws-sub', label: 'sub' },
+                { workspace_id: 'ws-wt', label: 'feat/nested-close' }
+            ],
+            panes: [
+                { pane_id: 'p-main', workspace_id: 'ws-main', cwd: mainRepoDir },
+                { pane_id: 'p-sub', workspace_id: 'ws-sub', cwd: wtSubdir },
+                { pane_id: 'p-wt', workspace_id: 'ws-wt', cwd: wtPath }
+            ]
+        };
+        let cliPanes: Array<{ pane_id: string; workspace_id: string; cwd: string }> = [];
+
+        (cp as any).execFile = (file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+            if (file === 'herdr') {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                herdrCalls.push(args);
+                if (args.includes('workspace') && args.includes('list')) {
+                    callback?.(null, JSON.stringify({
+                        workspaces: [
+                            { workspace_id: 'ws-main', label: 'main' },
+                            { workspace_id: 'ws-wt-cli', label: 'feat/nested-close' }
+                        ]
+                    }), '');
+                    return {} as any;
+                }
+                if (args.includes('pane') && args.includes('list')) {
+                    callback?.(null, JSON.stringify({ panes: cliPanes }), '');
+                    return {} as any;
+                }
+                callback?.(null, '', '');
+                return {} as any;
+            }
+            return (realExecFile as any)(file, args, optionsOrCb, cb);
+        };
+
+        const fakeContext = { subscriptions: [] } as any;
+        registerWorktreeCommands(fakeContext, createMockCommandContext({
+            resolveMainRepoRoot: async () => mainRepoDir,
+            getSocketClient: () => ({
+                isConnected: socketConnected,
+                getSnapshot: async () => snapshotData
+            } as any)
+        }));
+
+        // 1. Connected snapshot: ancestor mainRepoDir appears first, nested wtSubdir second, exact wtPath third -> must close ws-wt
+        mockState.warningMessageResponse = 'Remove Worktree';
+        await registeredHandlers.get('herdr-collie.removeWorktree')!();
+        let closeCalls = herdrCalls.filter(a => a.includes('workspace') && a.includes('close'));
+        expect(closeCalls).to.have.lengthOf(1);
+        expect(closeCalls[0]).to.deep.equal(['--session', 'vscode', 'workspace', 'close', 'ws-wt']);
+        expect(fs.existsSync(wtPath)).to.be.false;
+
+        // 2. CLI fallback: workspace list omits cwd, pane list supplies cwd; ancestor ws-main must NOT match, ws-wt-cli must match
+        const wtPath2 = path.join(mainRepoDir, '.worktrees', 'feat-cli-pane-list');
+        await createWorktree(mainRepoDir, 'feat/cli-pane-list', wtPath2, 'main');
+        herdrCalls.length = 0;
+        socketConnected = false;
+        cliPanes = [
+            { pane_id: 'p-main', workspace_id: 'ws-main', cwd: mainRepoDir },
+            { pane_id: 'p-wt-cli', workspace_id: 'ws-wt-cli', cwd: wtPath2 }
+        ];
+        await registeredHandlers.get('herdr-collie.removeWorktree')!();
+        expect(herdrCalls.some(a => a.includes('pane') && a.includes('list'))).to.be.true;
+        closeCalls = herdrCalls.filter(a => a.includes('workspace') && a.includes('close'));
+        expect(closeCalls).to.have.lengthOf(1);
+        expect(closeCalls[0]).to.deep.equal(['--session', 'vscode', 'workspace', 'close', 'ws-wt-cli']);
+        expect(fs.existsSync(wtPath2)).to.be.false;
+
+        // 3. Ancestor-only workspace in snapshot/CLI must NOT be closed when worktree has no matching workspace
+        const wtPath3 = path.join(mainRepoDir, '.worktrees', 'feat-no-ws');
+        await createWorktree(mainRepoDir, 'feat/no-ws', wtPath3, 'main');
+        herdrCalls.length = 0;
+        socketConnected = true;
+        snapshotData = {
+            workspaces: [{ workspace_id: 'ws-main', label: 'main' }],
+            panes: [{ pane_id: 'p-main', workspace_id: 'ws-main', cwd: mainRepoDir }]
+        };
+        cliPanes = [{ pane_id: 'p-main', workspace_id: 'ws-main', cwd: mainRepoDir }];
+        await registeredHandlers.get('herdr-collie.removeWorktree')!();
+        closeCalls = herdrCalls.filter(a => a.includes('workspace') && a.includes('close'));
+        expect(closeCalls).to.be.empty;
+        expect(fs.existsSync(wtPath3)).to.be.false;
+    });
+
+    it('captures active sidebar session before modal/input prompts in renameWorkspace, closeWorkspace, and removeWorktree', async () => {
+        const mainRepoDir = await createTempGitRepo('main');
+        const wtPath = resolveWorktreePath(mainRepoDir, 'feat/session-race', 'sibling');
+        tempDirs.push(wtPath);
+        await createWorktree(mainRepoDir, 'feat/session-race', wtPath, 'main');
+        const nonWorktreeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-nonwt-'));
+        tempDirs.push(nonWorktreeDir);
+
+        let activeSession = 'sess-a';
+        const herdrCalls: string[][] = [];
+        const realExecFile = cp.execFile;
+        (cp as any).execFile = (file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+            if (file === 'herdr') {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                herdrCalls.push(args);
+                if (args.includes('workspace') && args.includes('list')) {
+                    callback?.(null, JSON.stringify({
+                        workspaces: [{ workspace_id: 'ws-race-wt', label: 'feat/session-race' }]
+                    }), '');
+                    return {} as any;
+                }
+                if (args.includes('pane') && args.includes('list')) {
+                    callback?.(null, JSON.stringify({
+                        panes: [{ pane_id: 'p-race', workspace_id: 'ws-race-wt', cwd: wtPath }]
+                    }), '');
+                    return {} as any;
+                }
+                callback?.(null, '', '');
+                return {} as any;
+            }
+            return (realExecFile as any)(file, args, optionsOrCb, cb);
+        };
+
+        const fakeContext = { subscriptions: [] } as any;
+        const cmdCtx = createMockCommandContext({
+            getActiveSidebarSession: () => activeSession,
+            resolveMainRepoRoot: async () => mainRepoDir,
+            getSocketClient: () => ({
+                isConnected: true,
+                getSnapshot: async () => ({
+                    workspaces: [{ workspace_id: 'ws-wrong-session', label: 'wrong' }],
+                    panes: [{ pane_id: 'p-wrong', workspace_id: 'ws-wrong-session', cwd: wtPath }]
+                })
+            } as any)
+        });
+        registerSessionCommands(fakeContext, cmdCtx);
+        registerWorktreeCommands(fakeContext, cmdCtx);
+
+        const origShowInputBox = mockVscode.window.showInputBox;
+        const origShowWarning = mockVscode.window.showWarningMessage;
+        try {
+            // 1. renameWorkspace switches session while showInputBox is open
+            (mockVscode.window as any).showInputBox = async () => {
+                activeSession = 'sess-b';
+                return 'Renamed Workspace';
+            };
+            await registeredHandlers.get('herdr-collie.renameWorkspace')!({ rawId: 'ws-1', label: 'Old' });
+            expect(herdrCalls[0]).to.deep.equal(['--session', 'sess-a', 'workspace', 'rename', 'ws-1', 'Renamed Workspace']);
+
+            // 2. closeWorkspace switches session while showWarningMessage is open
+            herdrCalls.length = 0;
+            activeSession = 'sess-a';
+            (mockVscode.window as any).showWarningMessage = async (_msg: string, _opts: any, btn: string) => {
+                activeSession = 'sess-b';
+                return btn;
+            };
+            await registeredHandlers.get('herdr-collie.closeWorkspace')!({ rawId: 'ws-2', label: 'WS 2' });
+            expect(herdrCalls[0]).to.deep.equal(['--session', 'sess-a', 'workspace', 'close', 'ws-2']);
+
+            // 3. removeWorktree (non-linked worktree branch) switches session while showWarningMessage is open
+            herdrCalls.length = 0;
+            activeSession = 'sess-a';
+            await registeredHandlers.get('herdr-collie.removeWorktree')!({
+                cwd: nonWorktreeDir,
+                rawId: 'ws-nonwt',
+                label: 'NonWorktree'
+            });
+            expect(herdrCalls[0]).to.deep.equal(['--session', 'sess-a', 'workspace', 'close', 'ws-nonwt']);
+
+            // 4. removeWorktree (linked worktree via Command Palette) switches session while showWarningMessage is open
+            // Must NOT read snapshot from switched sess-b socket; must query CLI and close with captured sess-a
+            herdrCalls.length = 0;
+            activeSession = 'sess-a';
+            await registeredHandlers.get('herdr-collie.removeWorktree')!();
+            expect(herdrCalls.some(a => a[1] === 'sess-b')).to.be.false;
+            expect(herdrCalls).to.deep.include(['--session', 'sess-a', 'workspace', 'list']);
+            expect(herdrCalls).to.deep.include(['--session', 'sess-a', 'pane', 'list']);
+            expect(herdrCalls).to.deep.include(['--session', 'sess-a', 'workspace', 'close', 'ws-race-wt']);
+            expect(fs.existsSync(wtPath)).to.be.false;
+        } finally {
+            (mockVscode.window as any).showInputBox = origShowInputBox;
+            (mockVscode.window as any).showWarningMessage = origShowWarning;
+        }
+    });
 });

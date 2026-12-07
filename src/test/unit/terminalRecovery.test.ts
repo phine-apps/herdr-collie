@@ -8,7 +8,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import cp = require('child_process');
-import { resetMockState, mockVscode } from '../helpers/mockVscode';
+import { resetMockState, mockVscode, mockState } from '../helpers/mockVscode';
 import {
     isHerdrRunningInTerminal,
     captureTerminalOutputWithClipboard,
@@ -216,6 +216,165 @@ describe('Terminal Recovery & Health Unit Tests', () => {
             expect(ctx!.cwd).to.equal(resolvedRoot);
             expect(ctx!.targetFile).to.equal('src/worker.ts');
             expect(computeGitRelativePath(resolvedRoot, symlinkFile)).to.equal('src/worker.ts');
+        });
+    });
+
+    describe('Extension activation configManager initialization', () => {
+        let tempStorageDir: string;
+        let tempConfigDir: string;
+        let origConfigPathEnv: string | undefined;
+        let origCommandsRegister: any;
+        let origWindowExtras: Record<string, any>;
+        let origWorkspaceExtras: Record<string, any>;
+        let origSpawn: any;
+        let spawnCount: number;
+        let fakeContext: any;
+
+        beforeEach(() => {
+            resetMockState();
+            tempStorageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-ext-storage-'));
+            tempConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-ext-config-'));
+            origConfigPathEnv = process.env['HERDR_CONFIG_PATH'];
+            delete process.env['HERDR_CONFIG_PATH'];
+
+            const { setOriginalConfigPathForTesting } = require('../../configManager');
+            const originalConfigFile = path.join(tempConfigDir, 'config.toml');
+            fs.writeFileSync(originalConfigFile, '[ui]\naccent = "cyan"\n', 'utf8');
+            setOriginalConfigPathForTesting(originalConfigFile);
+
+            spawnCount = 0;
+            origSpawn = cp.spawn;
+            (cp as any).spawn = () => {
+                spawnCount++;
+                return { unref: () => {}, on: () => {} } as any;
+            };
+
+            origCommandsRegister = (mockVscode.commands as any).registerCommand;
+            (mockVscode.commands as any).registerCommand = () => ({ dispose: () => {} });
+
+            origWindowExtras = {
+                terminals: Object.getOwnPropertyDescriptor(mockVscode.window, 'terminals'),
+                onDidOpenTerminal: (mockVscode.window as any).onDidOpenTerminal,
+                onDidCloseTerminal: (mockVscode.window as any).onDidCloseTerminal,
+                onDidChangeActiveTerminal: (mockVscode.window as any).onDidChangeActiveTerminal,
+                onDidChangeWindowState: (mockVscode.window as any).onDidChangeWindowState,
+                setStatusBarMessage: (mockVscode.window as any).setStatusBarMessage
+            };
+            Object.defineProperty(mockVscode.window, 'terminals', { configurable: true, get: () => [] });
+            (mockVscode.window as any).onDidOpenTerminal = () => ({ dispose: () => {} });
+            (mockVscode.window as any).onDidCloseTerminal = () => ({ dispose: () => {} });
+            (mockVscode.window as any).onDidChangeActiveTerminal = () => ({ dispose: () => {} });
+            (mockVscode.window as any).onDidChangeWindowState = () => ({ dispose: () => {} });
+            (mockVscode.window as any).setStatusBarMessage = () => ({ dispose: () => {} });
+
+            origWorkspaceExtras = {
+                onDidSaveTextDocument: (mockVscode.workspace as any).onDidSaveTextDocument
+            };
+            (mockVscode.workspace as any).onDidSaveTextDocument = () => ({ dispose: () => {} });
+
+            const envMap = new Map<string, string>();
+            fakeContext = {
+                extensionUri: mockVscode.Uri.file(tempStorageDir),
+                globalStorageUri: { fsPath: tempStorageDir },
+                environmentVariableCollection: {
+                    replace: (k: string, v: string) => envMap.set(k, v),
+                    delete: (k: string) => envMap.delete(k),
+                    get: (k: string) => envMap.get(k)
+                },
+                subscriptions: [],
+                _envMap: envMap
+            };
+        });
+
+        afterEach(() => {
+            if (fakeContext?.subscriptions) {
+                for (const sub of fakeContext.subscriptions) {
+                    try { sub.dispose?.(); } catch {}
+                }
+            }
+            const { setOriginalConfigPathForTesting } = require('../../configManager');
+            setOriginalConfigPathForTesting(null);
+            (cp as any).spawn = origSpawn;
+            (mockVscode.commands as any).registerCommand = origCommandsRegister;
+            if (origWindowExtras.terminals) {
+                Object.defineProperty(mockVscode.window, 'terminals', origWindowExtras.terminals);
+            } else {
+                delete (mockVscode.window as any).terminals;
+            }
+            for (const key of ['onDidOpenTerminal', 'onDidCloseTerminal', 'onDidChangeActiveTerminal', 'onDidChangeWindowState', 'setStatusBarMessage']) {
+                if (origWindowExtras[key] !== undefined) {
+                    (mockVscode.window as any)[key] = origWindowExtras[key];
+                } else {
+                    delete (mockVscode.window as any)[key];
+                }
+            }
+            if (origWorkspaceExtras.onDidSaveTextDocument !== undefined) {
+                (mockVscode.workspace as any).onDidSaveTextDocument = origWorkspaceExtras.onDidSaveTextDocument;
+            } else {
+                delete (mockVscode.workspace as any).onDidSaveTextDocument;
+            }
+            if (origConfigPathEnv !== undefined) {
+                process.env['HERDR_CONFIG_PATH'] = origConfigPathEnv;
+            } else {
+                delete process.env['HERDR_CONFIG_PATH'];
+            }
+            try {
+                fs.rmSync(tempStorageDir, { recursive: true, force: true });
+                fs.rmSync(tempConfigDir, { recursive: true, force: true });
+            } catch {}
+        });
+
+        it('initializes configManager eagerly in trusted workspace even when autoStartServer is false and responds to hideHerdrSidebar toggle without spawning server', async () => {
+            mockVscode.workspace.isTrusted = true;
+            mockState.configurations.set('herdr-collie.autoStartServer', false);
+            mockState.configurations.set('herdr-collie.hideHerdrSidebar', true);
+
+            const { activate } = require('../../extension');
+            activate(fakeContext);
+
+            // Wait for non-blocking initial config sync to complete
+            const expectedEmbeddedPath = path.join(tempStorageDir, 'herdr_config_embedded.toml');
+            for (let i = 0; i < 30 && !fakeContext._envMap.has('HERDR_CONFIG_PATH'); i++) {
+                await new Promise(resolve => setTimeout(resolve, 20));
+            }
+            expect(fakeContext._envMap.get('HERDR_CONFIG_PATH')).to.equal(expectedEmbeddedPath);
+            expect(spawnCount).to.equal(0);
+
+            // Toggling hideHerdrSidebar to false should immediately update HERDR_CONFIG_PATH via configManager listener
+            mockState.configurations.set('herdr-collie.hideHerdrSidebar', false);
+            for (const listener of [...mockState.configurationChangeListeners]) {
+                listener({ affectsConfiguration: (s: string) => s === 'herdr-collie.hideHerdrSidebar' });
+            }
+            for (let i = 0; i < 30 && fakeContext._envMap.has('HERDR_CONFIG_PATH'); i++) {
+                await new Promise(resolve => setTimeout(resolve, 20));
+            }
+            expect(fakeContext._envMap.has('HERDR_CONFIG_PATH')).to.be.false;
+            expect(spawnCount).to.equal(0);
+        });
+
+        it('initializes configManager when Workspace Trust is granted even when autoStartServer is false', async () => {
+            mockVscode.workspace.isTrusted = false;
+            mockState.configurations.set('herdr-collie.autoStartServer', false);
+            mockState.configurations.set('herdr-collie.hideHerdrSidebar', true);
+
+            const { activate } = require('../../extension');
+            activate(fakeContext);
+
+            await new Promise(resolve => setTimeout(resolve, 40));
+            expect(fakeContext._envMap.has('HERDR_CONFIG_PATH')).to.be.false;
+
+            // Grant trust
+            mockVscode.workspace.isTrusted = true;
+            for (const listener of [...mockState.grantWorkspaceTrustListeners]) {
+                listener();
+            }
+
+            const expectedEmbeddedPath = path.join(tempStorageDir, 'herdr_config_embedded.toml');
+            for (let i = 0; i < 30 && !fakeContext._envMap.has('HERDR_CONFIG_PATH'); i++) {
+                await new Promise(resolve => setTimeout(resolve, 20));
+            }
+            expect(fakeContext._envMap.get('HERDR_CONFIG_PATH')).to.equal(expectedEmbeddedPath);
+            expect(spawnCount).to.equal(0);
         });
     });
 });

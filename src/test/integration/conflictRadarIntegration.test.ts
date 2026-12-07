@@ -113,4 +113,20 @@ describe('Parallel Worktree Conflict Radar Integration Tests', function() {
             radar.dispose();
         }
     });
+
+    it('detects committed conflicts across linked worktrees even when main repo HEAD is detached', async () => {
+        fs.writeFileSync(path.join(wtDirA, 'src', 'shared.ts'), 'export const v = 10;\n', 'utf8');
+        await runGitCmd(['add', 'src/shared.ts'], wtDirA);
+        await runGitCmd(['commit', '-m', 'feat(a): committed edit while main detached'], wtDirA);
+
+        fs.writeFileSync(path.join(wtDirB, 'src', 'shared.ts'), 'export const v = 20;\n', 'utf8');
+        await runGitCmd(['add', 'src/shared.ts'], wtDirB);
+        await runGitCmd(['commit', '-m', 'feat(b): committed edit while main detached'], wtDirB);
+
+        await runGitCmd(['checkout', '--detach'], mainRepoDir);
+
+        const result = await scanWorktreeFileConflicts(mainRepoDir);
+        expect(result.worktreeCount).to.equal(3);
+        expect(result.conflicts.map(c => c.filePath)).to.include('src/shared.ts');
+    });
 });

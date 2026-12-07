@@ -111,6 +111,8 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
     private sortOrder: AgentSortOrder = 'grouped';
     private currentItems: HerdrWorkspaceTreeItem[] = [];
     private nextSnapshotMaxAgeMs = 0;
+    private refreshSequence = 0;
+    private isDisposed = false;
 
     constructor(
         private readonly type: 'workspaces' | 'agents',
@@ -151,6 +153,9 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
     }
 
     updateSocketClient(newSocketClient: HerdrSocketClient, options?: { refresh?: boolean }) {
+        if (this.isDisposed) return;
+        this.refreshSequence++;
+        this.currentItems = [];
         this.socketClient = newSocketClient;
         if (options?.refresh !== false) {
             this.refresh();
@@ -158,11 +163,16 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
     }
 
     refresh(options?: { maxAgeMs?: number }): void {
+        if (this.isDisposed) return;
+        this.refreshSequence++;
         this.nextSnapshotMaxAgeMs = options?.maxAgeMs ?? 0;
         this._onDidChangeTreeData.fire();
     }
 
     dispose() {
+        this.isDisposed = true;
+        this.refreshSequence++;
+        this.currentItems = [];
         this._onDidChangeTreeData.dispose();
         this._onDidUpdateItems.dispose();
     }
@@ -172,6 +182,9 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
     }
 
     async getChildren(element?: vscode.TreeItem): Promise<vscode.TreeItem[]> {
+        if (this.isDisposed) {
+            return [];
+        }
         if (element) {
             if (this.type === 'workspaces' && element instanceof HerdrWorkspaceTreeItem && element.tabs && element.tabs.length > 0) {
                 const sessionName = this.getSessionName();
@@ -188,6 +201,8 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
             return [];
         }
 
+        const seq = ++this.refreshSequence;
+        const isStale = (): boolean => this.isDisposed || seq !== this.refreshSequence;
         const sessionName = this.getSessionName();
         const maxAgeMs = this.nextSnapshotMaxAgeMs;
         this.nextSnapshotMaxAgeMs = 0;
@@ -196,6 +211,9 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
         try {
             if (this.socketClient.isConnected) {
                 const snapshot = await this.socketClient.getSnapshot(maxAgeMs);
+                if (isStale()) {
+                    return [];
+                }
                 if (snapshot) {
                     if (this.type === 'workspaces') {
                         const parsedWorkspaces = parseSnapshotWorkspaces(snapshot, os.homedir());
@@ -203,6 +221,9 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                         const parsedAgents = this.enrichAgents ? this.enrichAgents(rawParsedAgents) : rawParsedAgents;
                         const parsedTabs = parseSnapshotTabs(snapshot);
                         const worktrees = await getWorktreesForCwds(parsedWorkspaces.map(w => w.cwd));
+                        if (isStale()) {
+                            return [];
+                        }
                         const currentRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 
                         if (parsedWorkspaces.length > 0) {
@@ -254,6 +275,9 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                         const parsedAgents = this.enrichAgents ? this.enrichAgents(rawParsedAgents) : rawParsedAgents;
                         const sortedAgents = sortAgents(parsedAgents, this.sortOrder);
                         const worktrees = await getWorktreesForCwds(sortedAgents.map(a => a.workspaceCwd));
+                        if (isStale()) {
+                            return [];
+                        }
 
                         if (sortedAgents.length > 0) {
                             const items = sortedAgents.map(a => {
@@ -301,6 +325,10 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
             console.error(`[herdr-collie] Error loading ${this.type} from socket snapshot:`, err);
         }
 
+        if (isStale()) {
+            return [];
+        }
+
         // 2. CLI Fallback if socket is not connected
         if (!isWorkspaceTrusted(vscode)) {
             this.currentItems = [];
@@ -324,12 +352,20 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                 const checkDone = async () => {
                     pending--;
                     if (pending === 0) {
+                        if (isStale()) {
+                            resolve([]);
+                            return;
+                        }
                         const parsedPanes = parsePanes(rawPanes);
                         const parsedWorkspaces = parseWorkspaces(rawWorkspaces, parsedPanes, os.homedir());
                         const rawParsedAgents = parseAgents(rawAgents, parsedWorkspaces);
                         const parsedAgents = this.enrichAgents ? this.enrichAgents(rawParsedAgents) : rawParsedAgents;
                         const parsedTabs = parseTabs(rawTabs);
                         const worktrees = await getWorktreesForCwds(parsedWorkspaces.map(w => w.cwd));
+                        if (isStale()) {
+                            resolve([]);
+                            return;
+                        }
                         const currentRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
                         const items: vscode.TreeItem[] = [];
 
@@ -414,12 +450,20 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                 const checkDone = async () => {
                     pending--;
                     if (pending === 0) {
+                        if (isStale()) {
+                            resolve([]);
+                            return;
+                        }
                         const parsedPanes = parsePanes(rawPanes);
                         const parsedWorkspaces = parseWorkspaces(rawWorkspaces, parsedPanes, os.homedir());
                         const rawParsedAgents = parseAgents(rawAgents, parsedWorkspaces);
                         const parsedAgents = this.enrichAgents ? this.enrichAgents(rawParsedAgents) : rawParsedAgents;
                         const sortedAgents = sortAgents(parsedAgents, this.sortOrder);
                         const worktrees = await getWorktreesForCwds(sortedAgents.map(a => a.workspaceCwd));
+                        if (isStale()) {
+                            resolve([]);
+                            return;
+                        }
 
                         const items: vscode.TreeItem[] = [];
                         sortedAgents.forEach(a => {

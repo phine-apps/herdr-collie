@@ -247,6 +247,9 @@ export class AgentPeekProvider implements vscode.TextDocumentContentProvider, vs
                     return false;
                 }
                 await vscode.window.showTextDocument(doc, { preview: true, preserveFocus: false });
+                if (this.isDisposed || !this.states.has(key)) {
+                    return false;
+                }
                 this.openedKeys.add(key);
                 return true;
             } catch (err) {
@@ -270,6 +273,20 @@ export class AgentPeekProvider implements vscode.TextDocumentContentProvider, vs
      * Re-reads the current line count for an open Peek document URI in-place.
      */
     public async refreshPeek(uri: vscode.Uri): Promise<boolean> {
+        return this.refreshAndMarkOpened(uri);
+    }
+
+    /**
+     * Updates the line count (`50 | 200 | 500`) for the canonical Peek URI and refreshes in-place.
+     */
+    public async setPeekLines(uri: vscode.Uri, lines: PeekLineCount): Promise<boolean> {
+        if (lines !== 50 && lines !== 200 && lines !== 500) {
+            return false;
+        }
+        return this.refreshAndMarkOpened(uri, lines);
+    }
+
+    private async refreshAndMarkOpened(uri: vscode.Uri, explicitLines?: PeekLineCount): Promise<boolean> {
         if (this.isDisposed) {
             return false;
         }
@@ -277,23 +294,13 @@ export class AgentPeekProvider implements vscode.TextDocumentContentProvider, vs
         if (!parsed) {
             return false;
         }
-        const { state, seq } = this.prepareFetchState(uri, parsed.sessionName, parsed.agentId);
-        return await this.fetchAndApplyOutput(uri, state, seq);
-    }
-
-    /**
-     * Updates the line count (`50 | 200 | 500`) for the canonical Peek URI and refreshes in-place.
-     */
-    public async setPeekLines(uri: vscode.Uri, lines: PeekLineCount): Promise<boolean> {
-        if (this.isDisposed || (lines !== 50 && lines !== 200 && lines !== 500)) {
-            return false;
+        const { state, seq } = this.prepareFetchState(uri, parsed.sessionName, parsed.agentId, explicitLines);
+        const ok = await this.fetchAndApplyOutput(uri, state, seq);
+        const key = uri.toString();
+        if (ok && !this.isDisposed && this.states.has(key)) {
+            this.openedKeys.add(key);
         }
-        const parsed = parseAgentPeekUri(uri);
-        if (!parsed) {
-            return false;
-        }
-        const { state, seq } = this.prepareFetchState(uri, parsed.sessionName, parsed.agentId, lines);
-        return await this.fetchAndApplyOutput(uri, state, seq);
+        return ok;
     }
 
     private prepareFetchState(

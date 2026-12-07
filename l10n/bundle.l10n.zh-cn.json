@@ -569,5 +569,6 @@
   "Selected focus target is no longer active.": "所选聚焦目标已不再活跃。",
   "Open {0}": "打开 {0}",
   "File not found: {0}": "找不到文件: {0}",
-  "Failed to open file: {0}": "无法打开文件: {0}"
+  "Failed to open file: {0}": "无法打开文件: {0}",
+  "Failed to snapshot uncommitted changes": "无法为未提交的更改创建快照"
 }

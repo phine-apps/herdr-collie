@@ -569,5 +569,6 @@
   "Selected focus target is no longer active.": "Selected focus target is no longer active.",
   "Open {0}": "Open {0}",
   "File not found: {0}": "File not found: {0}",
-  "Failed to open file: {0}": "Failed to open file: {0}"
+  "Failed to open file: {0}": "Failed to open file: {0}",
+  "Failed to snapshot uncommitted changes": "Failed to snapshot uncommitted changes"
 }

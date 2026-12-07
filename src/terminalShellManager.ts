@@ -217,22 +217,23 @@ export class TerminalShellMonitor implements vscode.Disposable {
             this.activeStreams.delete(event.execution);
         } else if (typeof event.execution.read === 'function') {
             // Fallback in case execution end fired without start subscription
-            try {
-                const collectTask = (async () => {
+            const collectTask = (async () => {
+                try {
                     for await (const chunk of event.execution.read()) {
+                        if (typeof chunk !== 'string') continue;
                         rawOutput += chunk;
                         if (rawOutput.length > MAX_CAPTURED_STREAM_CHARS * 1.5) {
                             rawOutput = rawOutput.slice(-MAX_CAPTURED_STREAM_CHARS);
                         }
                     }
-                })();
-                await Promise.race([
-                    collectTask,
-                    new Promise<void>(resolve => setTimeout(resolve, 150))
-                ]);
-            } catch {
-                // Ignore read failure
-            }
+                } catch {
+                    // Ignore read failure
+                }
+            })();
+            await Promise.race([
+                collectTask,
+                new Promise<void>(resolve => setTimeout(resolve, 150))
+            ]);
         }
 
         const cleanedOutput = truncateOutputTail(

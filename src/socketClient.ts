@@ -6,6 +6,7 @@ import * as net from 'net';
 import * as path from 'path';
 import * as os from 'os';
 import { EventEmitter } from 'events';
+import { StringDecoder } from 'string_decoder';
 import { normalizeIntegrationTargetForSocket } from './parsers';
 
 export interface HerdrSnapshotWorkspace {
@@ -285,9 +286,13 @@ export class HerdrSocketClient extends EventEmitter {
         if (this.isDisposed || this.socket) return;
 
         try {
-            this.socket = net.createConnection(this.socketPath);
-            
-            this.socket.on('connect', () => {
+            const sock = net.createConnection(this.socketPath);
+            this.socket = sock;
+            const decoder = new StringDecoder('utf8');
+            this.buffer = '';
+
+            sock.on('connect', () => {
+                if (this.isDisposed || this.socket !== sock) return;
                 this._isConnected = true;
                 this.wasConnected = true;
                 this.reconnectAttempts = 0;
@@ -299,20 +304,28 @@ export class HerdrSocketClient extends EventEmitter {
                     method: 'events.subscribe',
                     params: { subscriptions: DEFAULT_HERDR_SUBSCRIPTIONS }
                 }) + '\n';
-                this.socket?.write(payload);
+                sock.write(payload);
             });
 
-            this.socket.on('data', (data: Buffer) => {
-                this.handleData(data.toString());
+            sock.on('data', (data: Buffer) => {
+                if (this.isDisposed || this.socket !== sock) return;
+                this.handleData(decoder.write(data));
             });
 
-            this.socket.on('error', (err: Error) => {
+            sock.on('error', (err: Error) => {
+                if (this.isDisposed || this.socket !== sock) return;
                 this._isConnected = false;
                 this.lastErrorCode = (err as NodeJS.ErrnoException)?.code;
                 this.emit('error', err);
             });
 
-            this.socket.on('close', () => {
+            sock.on('close', () => {
+                const trailing = decoder.end();
+                if (!this.isDisposed && this.socket === sock && trailing) {
+                    this.handleData(trailing);
+                }
+                this.buffer = '';
+                if (this.isDisposed || this.socket !== sock) return;
                 const hadConnected = this.wasConnected;
                 this.wasConnected = false;
                 this._isConnected = false;
@@ -324,6 +337,7 @@ export class HerdrSocketClient extends EventEmitter {
                 this.scheduleReconnect(undefined, hadConnected);
             });
         } catch (e: any) {
+            if (this.isDisposed) return;
             const hadConnected = this.wasConnected;
             this.wasConnected = false;
             this._isConnected = false;
@@ -403,6 +417,7 @@ export class HerdrSocketClient extends EventEmitter {
 
         return new Promise<T>((resolve, reject) => {
             let buf = '';
+            const decoder = new StringDecoder('utf8');
             let finished = false;
             let reqSock: net.Socket | null = null;
 
@@ -411,6 +426,7 @@ export class HerdrSocketClient extends EventEmitter {
                 clearTimeout(timer);
                 if (reqSock) {
                     reqSock.removeAllListeners();
+                    reqSock.on('error', () => {});
                     reqSock.destroy();
                     reqSock = null;
                 }
@@ -446,7 +462,7 @@ export class HerdrSocketClient extends EventEmitter {
                 });
 
                 reqSock.on('data', (chunk: Buffer) => {
-                    buf += chunk.toString();
+                    buf += decoder.write(chunk);
                     const lines = buf.split('\n');
                     for (const line of lines) {
                         const trimmed = line.trim();
@@ -472,6 +488,7 @@ export class HerdrSocketClient extends EventEmitter {
                 });
 
                 reqSock.on('close', () => {
+                    buf += decoder.end();
                     if (!finished) {
                         finished = true;
                         cleanup();
@@ -714,9 +731,12 @@ export class HerdrSocketClient extends EventEmitter {
         }
         this.activeRequestCleanups.clear();
         if (this.socket) {
+            this.socket.removeAllListeners();
+            this.socket.on('error', () => {});
             this.socket.destroy();
             this.socket = null;
         }
+        this.buffer = '';
         this._isConnected = false;
         this.removeAllListeners();
     }

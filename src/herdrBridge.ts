@@ -126,6 +126,18 @@ export function isHerdrTerminalName(terminalName: string, sessionName?: string):
     );
 }
 
+function extractSessionFromTerminalName(terminalName: string, fallbackSession: string): string {
+    const trimmed = (terminalName || '').trim();
+    if (trimmed === 'Herdr' || /^Herdr\s+(?:Workspace|Agent):/.test(trimmed)) {
+        return 'default';
+    }
+    const sessionMatch = trimmed.match(/^Herdr(?:\s+(?:Workspace|Agent))?\s*\(([^)]+)\)/);
+    if (sessionMatch && sessionMatch[1]) {
+        return sessionMatch[1].trim();
+    }
+    return fallbackSession;
+}
+
 export interface TerminalBridge extends vscode.Disposable {
     restoreTerminalIfNeeded(sessionName: string, specificTerminal?: vscode.Terminal): Promise<void>;
     openOrAttachTerminal(
@@ -190,11 +202,17 @@ export function createTerminalBridge(
     const extensionManagedTerminals = new Set<vscode.Terminal>();
     const pendingTimers = new Set<NodeJS.Timeout>();
     const pendingRestoreTimers = new Map<vscode.Terminal, Set<NodeJS.Timeout>>();
+    const restoreGenerationByTerminal = new Map<vscode.Terminal, number>();
     const inFlightAttachBySession = new Map<string, Promise<unknown>>();
     const latestAttachSeqBySession = new Map<string, number>();
     let activeTerminalContextSeq = 0;
     let creatingTerminal = false;
     let disposed = false;
+
+    const isRestoreActive = (terminal: vscode.Terminal, gen: number): boolean =>
+        !disposed &&
+        terminal.exitStatus === undefined &&
+        restoreGenerationByTerminal.get(terminal) === gen;
 
     const scheduleTrackedTimeout = (fn: () => void, delayMs: number, restoreTerminal?: vscode.Terminal): NodeJS.Timeout | undefined => {
         if (disposed) {
@@ -222,6 +240,7 @@ export function createTerminalBridge(
     };
 
     const cancelPendingRestoreTimers = (terminal: vscode.Terminal): void => {
+        restoreGenerationByTerminal.set(terminal, (restoreGenerationByTerminal.get(terminal) || 0) + 1);
         const timers = pendingRestoreTimers.get(terminal);
         if (!timers) return;
         for (const timer of timers) {
@@ -268,6 +287,7 @@ export function createTerminalBridge(
         }
         pendingTimers.clear();
         pendingRestoreTimers.clear();
+        restoreGenerationByTerminal.clear();
         extensionManagedTerminals.clear();
     }
 
@@ -279,9 +299,6 @@ export function createTerminalBridge(
         if (!config.get<boolean>('autoRestoreTerminal', true)) {
             return;
         }
-
-        const sessionLabel = sessionName ? ` (${sessionName})` : '';
-        const baseTerminalName = `Herdr${sessionLabel}`;
 
         const terminal = specificTerminal || vscode.window.terminals.find(t => isHerdrTerminalName(t.name, sessionName));
 
@@ -298,13 +315,11 @@ export function createTerminalBridge(
         }
 
         extensionManagedTerminals.add(terminal);
+        const restoreGen = (restoreGenerationByTerminal.get(terminal) || 0) + 1;
+        restoreGenerationByTerminal.set(terminal, restoreGen);
 
         // Determine effective target session from terminal name or fallback to sessionName
-        let rawEffectiveSession = sessionName;
-        const sessionMatch = terminal.name.match(/^Herdr\s*\(([^)]+)\)/);
-        if (sessionMatch && sessionMatch[1]) {
-            rawEffectiveSession = sessionMatch[1].trim();
-        }
+        const rawEffectiveSession = extractSessionFromTerminalName(terminal.name, sessionName);
         const effectiveSession = sanitizeSessionName(rawEffectiveSession) || 'default';
 
         // Wait for processId to resolve to ensure shell is spawned
@@ -323,29 +338,34 @@ export function createTerminalBridge(
             }
         }
 
-        if (disposed) {
+        if (!isRestoreActive(terminal, restoreGen)) {
             return;
         }
 
-        const isRunning = await isHerdrRunningInTerminal(terminal);
-        if (!isRunning && !disposed) {
+        const isRunning = await checkHerdrRunning(terminal);
+        if (!isRunning && isRestoreActive(terminal, restoreGen)) {
             await ensureServerRunning(effectiveSession);
-            if (disposed) {
+            if (!isRestoreActive(terminal, restoreGen)) {
                 return;
             }
             const sessionFlag = effectiveSession !== 'default' ? `--session ${effectiveSession}` : '';
             const command = `herdr ${sessionFlag}`.trim();
             // Generous shell startup delay (600ms) to ensure zsh/bash completed loading
-            scheduleTrackedTimeout(() => {
-                if (!disposed && terminal.exitStatus === undefined) {
+            scheduleTrackedTimeout(async () => {
+                if (!isRestoreActive(terminal, restoreGen)) {
+                    return;
+                }
+                const alreadyRunning = await checkHerdrRunning(terminal);
+                if (!alreadyRunning && isRestoreActive(terminal, restoreGen)) {
                     terminal.sendText(command);
                     // Verify if Herdr started; if dropped due to slow shell init, retry once
                     scheduleTrackedTimeout(async () => {
-                        if (!disposed && terminal.exitStatus === undefined) {
-                            const runningNow = await isHerdrRunningInTerminal(terminal);
-                            if (!disposed && !runningNow && terminal.exitStatus === undefined) {
-                                terminal.sendText(command);
-                            }
+                        if (!isRestoreActive(terminal, restoreGen)) {
+                            return;
+                        }
+                        const runningNow = await checkHerdrRunning(terminal);
+                        if (!runningNow && isRestoreActive(terminal, restoreGen)) {
+                            terminal.sendText(command);
                         }
                     }, 1200, terminal);
                 }
@@ -459,7 +479,7 @@ export function createTerminalBridge(
                 existingTerminal.dispose();
                 extensionManagedTerminals.delete(existingTerminal);
             } else {
-                const isRunning = await isHerdrRunningInTerminal(existingTerminal);
+                const isRunning = await checkHerdrRunning(existingTerminal);
                 if (isRunning) {
                     cancelPendingRestoreTimers(existingTerminal);
                     existingTerminal.show();

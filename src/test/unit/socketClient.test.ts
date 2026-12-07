@@ -468,6 +468,93 @@ describe('HerdrSocketClient Unit Tests', function() {
                 client.dispose();
             }
         });
+
+        it('does not crash or emit events if underlying socket emits error/close/data/connect after dispose()', () => {
+            const { EventEmitter } = require('events');
+            const netModule = require('net');
+            const origCreateConn = netModule.createConnection;
+            const fakeSocket: any = new EventEmitter();
+            fakeSocket.destroy = () => {};
+            fakeSocket.write = () => true;
+            netModule.createConnection = () => fakeSocket;
+
+            const client = HerdrSocketClient.fromSocketPath(path.join(getTestSocketDir(), 'dispose-race.sock'));
+            let eventsAfterDispose = 0;
+            client.on('connect', () => { eventsAfterDispose++; });
+            client.on('event', () => { eventsAfterDispose++; });
+            client.on('disconnect', () => { eventsAfterDispose++; });
+
+            try {
+                client.connect();
+                client.dispose();
+
+                // Queued events arriving on the destroyed/connecting socket after dispose() must not throw unhandled 'error'
+                expect(() => {
+                    fakeSocket.emit('connect');
+                    fakeSocket.emit('data', Buffer.from(JSON.stringify({ type: 'pane.updated' }) + '\n'));
+                    fakeSocket.emit('error', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+                    fakeSocket.emit('close');
+                }).to.not.throw();
+                expect(eventsAfterDispose).to.equal(0);
+            } finally {
+                netModule.createConnection = origCreateConn;
+            }
+        });
+
+        it('decodes multi-byte UTF-8 characters split across socket data chunks without corruption', async () => {
+            const { EventEmitter } = require('events');
+            const netModule = require('net');
+            const origCreateConn = netModule.createConnection;
+            const sockets: any[] = [];
+
+            netModule.createConnection = () => {
+                const sock: any = new EventEmitter();
+                sock.destroy = () => {};
+                sock.write = (_data: string, cb?: (err?: Error) => void) => {
+                    if (cb) cb();
+                    return true;
+                };
+                sockets.push(sock);
+                return sock;
+            };
+
+            const client = HerdrSocketClient.fromSocketPath(path.join(getTestSocketDir(), 'utf8-chunk.sock'));
+            const receivedEvents: any[] = [];
+            client.on('event', (ev: any) => receivedEvents.push(ev));
+
+            try {
+                // 1. Subscription socket multi-byte split across chunks
+                client.connect();
+                const subSock = sockets[0];
+                subSock.emit('connect');
+
+                const subPayload = Buffer.from(JSON.stringify({ type: 'pane.updated', text: '🚀日本語テスト' }) + '\n', 'utf8');
+                const emojiIdx = subPayload.indexOf(Buffer.from('🚀', 'utf8'));
+                const splitAt = emojiIdx + 2; // Split right in the middle of the 4-byte UTF-8 rocket emoji
+                subSock.emit('data', subPayload.subarray(0, splitAt));
+                subSock.emit('data', subPayload.subarray(splitAt));
+
+                expect(receivedEvents).to.have.lengthOf(1);
+                expect(receivedEvents[0].text).to.equal('🚀日本語テスト');
+
+                // 2. Per-request socket multi-byte split across chunks
+                const reqPromise = client.request<{ label: string }>('workspace.create', {});
+                const reqSock = sockets[1];
+                reqSock.emit('connect');
+
+                const reqPayload = Buffer.from(JSON.stringify({ id: 'collie_1', result: { label: '日本語🚀完了' } }) + '\n', 'utf8');
+                const reqEmojiIdx = reqPayload.indexOf(Buffer.from('🚀', 'utf8'));
+                const reqSplitAt = reqEmojiIdx + 2;
+                reqSock.emit('data', reqPayload.subarray(0, reqSplitAt));
+                reqSock.emit('data', reqPayload.subarray(reqSplitAt));
+
+                const res = await reqPromise;
+                expect(res.label).to.equal('日本語🚀完了');
+            } finally {
+                client.dispose();
+                netModule.createConnection = origCreateConn;
+            }
+        });
     });
 });
 

@@ -1138,6 +1138,40 @@ export interface RollbackOptions {
 }
 
 /**
+ * Extracts the 8-hex-char worktree scope ID from a checkpoint ref or ID, if present.
+ */
+function extractCheckpointScopeId(refOrId: string): string | null {
+    const match = refOrId.match(/(?:^|\/)checkpoint_\d+_wt_([a-f0-9]{8})_/);
+    return match ? match[1] : null;
+}
+
+/**
+ * Verifies whether a checkpoint ref points to a real `git stash create` commit rather than
+ * a regular or merge commit on HEAD (which also has a `^2` parent).
+ */
+async function isStashCheckpoint(repoRoot: string, ref: string): Promise<boolean> {
+    try {
+        const [p1, p2, p2p1, subject, p2Subject] = await Promise.all([
+            runGitCmd(['rev-parse', '--verify', `${ref}^1`], repoRoot).then(s => s.trim()),
+            runGitCmd(['rev-parse', '--verify', `${ref}^2`], repoRoot).then(s => s.trim()),
+            runGitCmd(['rev-parse', '--verify', `${ref}^2^1`], repoRoot).then(s => s.trim()),
+            runGitCmd(['log', '-1', '--format=%s', ref], repoRoot).then(s => s.trim()),
+            runGitCmd(['log', '-1', '--format=%s', `${ref}^2`], repoRoot).then(s => s.trim())
+        ]);
+        if (!p1 || !p2 || p1 !== p2p1) {
+            return false;
+        }
+        return (
+            subject.includes('Herdr Checkpoint:') ||
+            /^(?:On |WIP on )/.test(subject) ||
+            p2Subject.startsWith('index on ')
+        );
+    } catch {
+        return false;
+    }
+}
+
+/**
  * Creates a git checkpoint before applying review feedback or running agent tasks.
  * Snapshots tracked changes plus pre-existing untracked files (excluding .env* and .vscode/*)
  * so rollback preserves untracked user files created prior to the checkpoint.
@@ -1152,17 +1186,21 @@ export async function createReviewCheckpointWithDetails(
         const scopeId = computeWorktreeScopeId(repoRoot);
         const checkpointId = `checkpoint_${timestamp}_wt_${scopeId}_${safeLabel}`;
         
-        // Try creating a stash commit if dirty
+        // Try creating a stash commit if dirty; fail cleanly rather than falling back to HEAD on dirty-repo errors
         let commitHash = '';
         try {
             const stashOut = await runGitCmd(['stash', 'create', `Herdr Checkpoint: ${checkpointId}`], repoRoot);
             commitHash = stashOut.trim();
-        } catch {
-            commitHash = '';
+        } catch (stashErr) {
+            return { checkpoint: null, error: getErrorMessage(stashErr) };
         }
 
-        // If working directory is clean or stash create returned empty, use current HEAD
+        // If working directory is clean or stash create returned empty, verify no dirty tracked/staged changes were missed
         if (!commitHash) {
+            const dirtyTracked = await runGitCmd(['status', '--porcelain', '--untracked-files=no'], repoRoot).catch(() => '');
+            if (dirtyTracked.trim()) {
+                return { checkpoint: null, error: l10n.t('Failed to snapshot uncommitted changes') };
+            }
             commitHash = (await runGitCmd(['rev-parse', 'HEAD'], repoRoot)).trim();
         }
 
@@ -1173,42 +1211,52 @@ export async function createReviewCheckpointWithDetails(
         // Store as a ref under refs/herdr/checkpoints/
         await runGitCmd(['update-ref', `refs/herdr/checkpoints/${checkpointId}`, commitHash], repoRoot);
 
-        // Snapshot pre-existing untracked files (excluding protected .env* and .vscode/*) into a companion tree ref
-        try {
-            const untrackedOut = await runGitCmd(['ls-files', '--others', '--exclude-standard', '-z'], repoRoot);
-            const untrackedFiles = untrackedOut
-                .split('\0')
-                .filter(Boolean)
-                .filter(f => !path.basename(f).startsWith('.env') && !f.startsWith('.vscode/') && f !== '.vscode');
-
-            if (untrackedFiles.length > 0) {
-                const tempIndexPath = path.join(os.tmpdir(), `herdr-cp-idx-${timestamp}-${Math.random().toString(36).slice(2)}`);
+        // Snapshot pre-existing untracked files (excluding protected .env*, .vscode/*, and directories/nested repos) into a companion tree ref
+        const untrackedOut = await runGitCmd(['ls-files', '--others', '--exclude-standard', '-z'], repoRoot);
+        const untrackedFiles = untrackedOut
+            .split('\0')
+            .filter(Boolean)
+            .filter(f => {
+                if (f.endsWith('/')) return false;
+                if (path.basename(f).startsWith('.env') || f.startsWith('.vscode/') || f === '.vscode') return false;
                 try {
-                    const chunkSize = 50;
-                    for (let i = 0; i < untrackedFiles.length; i += chunkSize) {
-                        const chunk = untrackedFiles.slice(i, i + chunkSize);
-                        await runGitWithEnv(['update-index', '--add', '--', ...chunk], repoRoot, { GIT_INDEX_FILE: tempIndexPath });
-                    }
-                    const treeHash = (await runGitWithEnv(['write-tree'], repoRoot, { GIT_INDEX_FILE: tempIndexPath })).trim();
-                    if (treeHash) {
-                        const untrackedCommitHash = (await runGitCmd(
-                            ['commit-tree', treeHash, '-m', `Untracked snapshot for ${checkpointId}`],
-                            repoRoot
-                        )).trim();
-                        if (untrackedCommitHash) {
-                            await runGitCmd(['update-ref', `refs/herdr/checkpoint-untracked/${checkpointId}`, untrackedCommitHash], repoRoot);
-                        }
-                    }
-                } finally {
-                    try {
-                        if (fs.existsSync(tempIndexPath)) {
-                            fs.unlinkSync(tempIndexPath);
-                        }
-                    } catch {}
+                    const st = fs.lstatSync(path.join(repoRoot, f));
+                    return st.isFile() || st.isSymbolicLink();
+                } catch {
+                    return false;
                 }
+            });
+
+        if (untrackedFiles.length > 0) {
+            const tempIndexPath = path.join(os.tmpdir(), `herdr-cp-idx-${timestamp}-${Math.random().toString(36).slice(2)}`);
+            try {
+                const chunkSize = 50;
+                for (let i = 0; i < untrackedFiles.length; i += chunkSize) {
+                    const chunk = untrackedFiles.slice(i, i + chunkSize);
+                    await runGitWithEnv(['update-index', '--add', '--', ...chunk], repoRoot, { GIT_INDEX_FILE: tempIndexPath });
+                }
+                const treeHash = (await runGitWithEnv(['write-tree'], repoRoot, { GIT_INDEX_FILE: tempIndexPath })).trim();
+                if (!treeHash) {
+                    throw new Error('Failed to write untracked snapshot tree');
+                }
+                const untrackedCommitHash = (await runGitCmd(
+                    ['commit-tree', treeHash, '-m', `Untracked snapshot for ${checkpointId}`],
+                    repoRoot
+                )).trim();
+                if (!untrackedCommitHash) {
+                    throw new Error('Failed to commit untracked snapshot tree');
+                }
+                await runGitCmd(['update-ref', `refs/herdr/checkpoint-untracked/${checkpointId}`, untrackedCommitHash], repoRoot);
+            } catch (untrackedErr) {
+                await runGitCmd(['update-ref', '-d', `refs/herdr/checkpoints/${checkpointId}`], repoRoot).catch(() => {});
+                return { checkpoint: null, error: getErrorMessage(untrackedErr) };
+            } finally {
+                try {
+                    if (fs.existsSync(tempIndexPath)) {
+                        fs.unlinkSync(tempIndexPath);
+                    }
+                } catch {}
             }
-        } catch {
-            // Non-fatal: tracked checkpoint was already recorded
         }
 
         return {
@@ -1238,6 +1286,7 @@ function extractCheckpointTimestamp(cpId: string): number {
 async function resolveCheckpointUntrackedRef(repoRoot: string, checkpointHashOrRef: string): Promise<string | null> {
     try {
         const trimmedInput = checkpointHashOrRef.trim();
+        const currentScopeId = computeWorktreeScopeId(repoRoot);
         const refsOut = await runGitCmd(['for-each-ref', '--format=%(refname)|%(objectname)', 'refs/herdr/checkpoints/'], repoRoot).catch(() => '');
         const entries = refsOut
             .split(/\r?\n/)
@@ -1248,18 +1297,26 @@ async function resolveCheckpointUntrackedRef(repoRoot: string, checkpointHashOrR
                 return { refName, objHash, cpId };
             });
 
+        const isEntryInScope = (cpId: string): boolean => {
+            const scope = extractCheckpointScopeId(cpId);
+            return scope === null || scope === currentScopeId;
+        };
+
         // 1. Exact ref/id match takes strict precedence and never falls back to another checkpoint sharing HEAD
         const exactMatch = entries.find(e => e.refName === trimmedInput || e.cpId === trimmedInput);
         if (exactMatch) {
+            if (!isEntryInScope(exactMatch.cpId)) {
+                return null;
+            }
             const untrackedRef = `refs/herdr/checkpoint-untracked/${exactMatch.cpId}`;
             const verified = await runGitCmd(['rev-parse', '--verify', untrackedRef], repoRoot).catch(() => '');
             return verified.trim() ? untrackedRef : null;
         }
 
-        // 2. Hash match: pick the newest checkpoint sharing this commit hash so older HEAD checkpoints cannot resurrect stale files
+        // 2. Hash match: pick the newest in-scope checkpoint sharing this commit hash so older or cross-worktree checkpoints cannot leak files
         const resolvedHash = (await runGitCmd(['rev-parse', '--verify', trimmedInput], repoRoot)).trim();
         const hashMatches = entries
-            .filter(e => e.objHash === resolvedHash)
+            .filter(e => e.objHash === resolvedHash && isEntryInScope(e.cpId))
             .sort((a, b) => {
                 const tsDiff = extractCheckpointTimestamp(b.cpId) - extractCheckpointTimestamp(a.cpId);
                 return tsDiff !== 0 ? tsDiff : b.cpId.localeCompare(a.cpId);
@@ -1290,19 +1347,18 @@ export async function rollbackReviewCheckpoint(
         return false;
     }
 
-    const scopedMatch = checkpointHashOrRef.match(/(?:^|\/)checkpoint_\d+_wt_([a-f0-9]{8})_/);
-    if (scopedMatch && scopedMatch[1] !== computeWorktreeScopeId(repoRoot)) {
+    const trimmedRef = checkpointHashOrRef.trim();
+    const scopedId = extractCheckpointScopeId(trimmedRef);
+    if (scopedId && scopedId !== computeWorktreeScopeId(repoRoot)) {
         return false;
     }
 
     try {
-        const untrackedRef = await resolveCheckpointUntrackedRef(repoRoot, checkpointHashOrRef);
-        const hasStashIndexParent = await runGitCmd(['rev-parse', '--verify', `${checkpointHashOrRef}^2`], repoRoot)
-            .then(out => Boolean(out.trim()))
-            .catch(() => false);
+        const untrackedRef = await resolveCheckpointUntrackedRef(repoRoot, trimmedRef);
+        const hasStashIndexParent = await isStashCheckpoint(repoRoot, trimmedRef);
 
         const addedInIndexOut = await runGitCmd(
-            ['diff', '--cached', '--name-only', '--diff-filter=A', checkpointHashOrRef, '-z'],
+            ['diff', '--cached', '--name-only', '--diff-filter=A', trimmedRef, '-z'],
             repoRoot
         ).catch(() => '');
         const addedInIndex = addedInIndexOut
@@ -1317,10 +1373,10 @@ export async function rollbackReviewCheckpoint(
             }
         }
 
-        await runGitCmd(['checkout', checkpointHashOrRef, '--', '.'], repoRoot);
+        await runGitCmd(['checkout', trimmedRef, '--', '.'], repoRoot);
         if (hasStashIndexParent) {
             // Preserve unstaged vs staged index boundaries captured in stash^2 when rolling back a dirty checkpoint
-            await runGitCmd(['read-tree', `${checkpointHashOrRef}^2`], repoRoot).catch(() => {});
+            await runGitCmd(['read-tree', `${trimmedRef}^2`], repoRoot).catch(() => {});
         }
         if (options.cleanUntracked !== false) {
             const cleanArgs = ['clean', '-fd', '-e', '.env*', '-e', '.vscode/*'];

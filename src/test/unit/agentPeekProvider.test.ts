@@ -585,5 +585,80 @@ describe('AgentPeekProvider Unit Tests', () => {
             expect(caught).to.be.instanceOf(Error);
             expect(provider.getCachedState(uri2 as any)).to.be.undefined;
         });
+
+        it('registers restored tabs in openedKeys on refreshPeek/setPeekLines and avoids adding openedKeys if closed or disposed during showTextDocument', async () => {
+            let shouldFail = false;
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                if (shouldFail) {
+                    callback?.(new Error('transient read error'), '', 'transient read error');
+                } else {
+                    const linesIdx = args.indexOf('--lines');
+                    const linesVal = linesIdx >= 0 ? args[linesIdx + 1] : '50';
+                    callback?.(null, `restored output (${linesVal})`, '');
+                }
+                return {} as any;
+            };
+
+            // 1. Restored tab via refreshPeek -> syncAgentMetadata & transient error resilience work
+            provider = new AgentPeekProvider();
+            const restoredUri = buildAgentPeekUri('vscode', 'w1:p1');
+            expect(await provider.refreshPeek(restoredUri as any)).to.be.true;
+
+            let changedUris: string[] = [];
+            let codeLensChangeCount = 0;
+            provider.onDidChange((u) => { changedUris.push(u.toString()); });
+            provider.onDidChangeCodeLenses(() => { codeLensChangeCount++; });
+
+            provider.syncAgentMetadata('vscode', [
+                makeAgent({ id: 'w1:p1', status: 'blocked', statusType: 'blocked', isBlocked: true, blockedKind: 'permission' })
+            ]);
+            expect(changedUris).to.deep.equal([restoredUri.toString()]);
+            expect(codeLensChangeCount).to.equal(1);
+
+            shouldFail = true;
+            expect(await provider.refreshPeek(restoredUri as any)).to.be.false;
+            expect(provider.getCachedState(restoredUri as any)).to.exist;
+            expect(provider.getCachedState(restoredUri as any)?.errorMessage).to.equal('transient read error');
+
+            // 2. Restored tab via setPeekLines -> syncAgentMetadata fires live updates
+            shouldFail = false;
+            const restoredUri2 = buildAgentPeekUri('vscode', 'w1:p2');
+            expect(await provider.setPeekLines(restoredUri2 as any, 200)).to.be.true;
+            changedUris = [];
+            codeLensChangeCount = 0;
+            provider.syncAgentMetadata('vscode', [
+                makeAgent({ id: 'w1:p1', status: 'blocked', statusType: 'blocked', isBlocked: true, blockedKind: 'permission' }),
+                makeAgent({ id: 'w1:p2', status: 'done', statusType: 'done', isWorking: false, unacknowledged: true, unacknowledgedReason: 'done' })
+            ]);
+            expect(changedUris).to.deep.equal([restoredUri2.toString()]);
+            expect(codeLensChangeCount).to.equal(1);
+
+            // 3. Closing tab while await showTextDocument is pending prevents openPeek from returning true or re-adding openedKeys
+            const origShowDoc = mockVscode.window.showTextDocument;
+            let resolveShowDoc!: (doc: any) => void;
+            (mockVscode.window as any).showTextDocument = () => new Promise(resolve => { resolveShowDoc = resolve; });
+
+            try {
+                const closingUri = buildAgentPeekUri('vscode', 'w1:p3');
+                const openPromise = provider.openPeek('w1:p3', 'vscode', 50);
+                await new Promise(r => setTimeout(r, 10));
+                provider.handleDocumentClosed(closingUri as any, []);
+                resolveShowDoc({});
+                expect(await openPromise).to.be.false;
+                expect(provider.getCachedState(closingUri as any)).to.be.undefined;
+
+                // syncAgentMetadata must not fire for closed tab
+                changedUris = [];
+                provider.syncAgentMetadata('vscode', [
+                    makeAgent({ id: 'w1:p1', status: 'blocked', statusType: 'blocked', isBlocked: true, blockedKind: 'permission' }),
+                    makeAgent({ id: 'w1:p2', status: 'done', statusType: 'done', isWorking: false, unacknowledged: true, unacknowledgedReason: 'done' }),
+                    makeAgent({ id: 'w1:p3', status: 'error', statusType: 'error' })
+                ]);
+                expect(changedUris).to.deep.equal([]);
+            } finally {
+                (mockVscode.window as any).showTextDocument = origShowDoc;
+            }
+        });
     });
 });
