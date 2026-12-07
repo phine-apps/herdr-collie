@@ -517,4 +517,124 @@ describe('Integrated Review & Diff-to-Prompt Integration Tests (P3)', function()
         const statusOut = await runGitCmd(['status', '--porcelain'], tempRepoDir);
         expect(statusOut).to.include(' M auth.ts');
     });
+
+    it('does not treat a clean merge commit HEAD checkpoint as a stash commit on rollback', async () => {
+        await runGitCmd(['checkout', '-b', 'feat/merge-test'], tempRepoDir);
+        fs.writeFileSync(path.join(tempRepoDir, 'feat-only.ts'), 'export const feat = 1;\n', 'utf8');
+        await runGitCmd(['add', 'feat-only.ts'], tempRepoDir);
+        await runGitCmd(['commit', '-m', 'add feat-only'], tempRepoDir);
+
+        await runGitCmd(['checkout', 'main'], tempRepoDir);
+        fs.writeFileSync(path.join(tempRepoDir, 'main-only.ts'), 'export const mainOnly = 1;\n', 'utf8');
+        await runGitCmd(['add', 'main-only.ts'], tempRepoDir);
+        await runGitCmd(['commit', '-m', 'add main-only'], tempRepoDir);
+
+        await runGitCmd(['merge', '--no-ff', 'feat/merge-test', '-m', 'Merge feat/merge-test into main'], tempRepoDir);
+
+        const cp = await createReviewCheckpoint(tempRepoDir, 'clean-merge-head');
+        expect(cp).to.not.be.null;
+
+        // Post-checkpoint edits and untracked garbage
+        fs.writeFileSync(path.join(tempRepoDir, 'auth.ts'), 'export const broken = true;\n', 'utf8');
+        fs.writeFileSync(path.join(tempRepoDir, 'extra.tmp'), 'remove me\n', 'utf8');
+
+        const ok = await rollbackReviewCheckpoint(tempRepoDir, cp!.hash);
+        expect(ok).to.be.true;
+
+        expect(fs.existsSync(path.join(tempRepoDir, 'main-only.ts'))).to.be.true;
+        expect(fs.existsSync(path.join(tempRepoDir, 'feat-only.ts'))).to.be.true;
+        expect(fs.existsSync(path.join(tempRepoDir, 'extra.tmp'))).to.be.false;
+        expect(fs.readFileSync(path.join(tempRepoDir, 'auth.ts'), 'utf8')).to.include('export function login');
+        const statusOut = await runGitCmd(['status', '--porcelain'], tempRepoDir);
+        expect(statusOut.trim()).to.equal('');
+    });
+
+    it('fails cleanly instead of falling back to HEAD when git stash create fails on a dirty repo', async () => {
+        await runGitCmd(['checkout', '-b', 'feat/conflict'], tempRepoDir);
+        fs.writeFileSync(path.join(tempRepoDir, 'auth.ts'), 'export const side = "feat";\n', 'utf8');
+        await runGitCmd(['commit', '-am', 'feat edit'], tempRepoDir);
+
+        await runGitCmd(['checkout', 'main'], tempRepoDir);
+        fs.writeFileSync(path.join(tempRepoDir, 'auth.ts'), 'export const side = "main";\n', 'utf8');
+        await runGitCmd(['commit', '-am', 'main edit'], tempRepoDir);
+
+        try {
+            await runGitCmd(['merge', 'feat/conflict'], tempRepoDir);
+        } catch {
+            // Expected merge conflict
+        }
+
+        const result = await createReviewCheckpointWithDetails(tempRepoDir, 'during-conflict');
+        expect(result.checkpoint).to.be.null;
+        expect(result.error).to.be.a('string').and.not.empty;
+    });
+
+    it('snapshots pre-existing untracked files even when nested git repo directories exist', async () => {
+        const notesPath = path.join(tempRepoDir, 'notes.md');
+        fs.writeFileSync(notesPath, 'keep these untracked notes\n', 'utf8');
+
+        // Create an untracked nested git repository without commits (simulating .worktrees/<slug>/ or empty subrepo)
+        const nestedWtDir = path.join(tempRepoDir, '.worktrees', 'nested-slug');
+        fs.mkdirSync(nestedWtDir, { recursive: true });
+        await runGitCmd(['init', '-b', 'main'], nestedWtDir);
+        fs.writeFileSync(path.join(nestedWtDir, 'nested.txt'), 'nested\n', 'utf8');
+
+        const cp = await createReviewCheckpoint(tempRepoDir, 'with-nested-repo');
+        expect(cp).to.not.be.null;
+
+        fs.writeFileSync(notesPath, 'corrupted notes\n', 'utf8');
+        const junkPath = path.join(tempRepoDir, 'junk.tmp');
+        fs.writeFileSync(junkPath, 'delete me\n', 'utf8');
+
+        const ok = await rollbackReviewCheckpoint(tempRepoDir, cp!.hash);
+        expect(ok).to.be.true;
+        expect(fs.existsSync(notesPath)).to.be.true;
+        expect(fs.readFileSync(notesPath, 'utf8')).to.equal('keep these untracked notes\n');
+        expect(fs.existsSync(junkPath)).to.be.false;
+    });
+
+    it('returns an error when untracked snapshotting fails while untracked files exist', async () => {
+        const unreadablePath = path.join(tempRepoDir, 'unreadable.txt');
+        fs.writeFileSync(unreadablePath, 'secret data\n', 'utf8');
+        fs.chmodSync(unreadablePath, 0o000);
+        try {
+            const result = await createReviewCheckpointWithDetails(tempRepoDir, 'unreadable-untracked');
+            expect(result.checkpoint).to.be.null;
+            expect(result.error).to.be.a('string').and.not.empty;
+        } finally {
+            fs.chmodSync(unreadablePath, 0o644);
+        }
+    });
+
+    it('prevents cross-worktree untracked file leakage when rolling back by hash on shared HEAD', async () => {
+        const wtPath = path.join(path.dirname(tempRepoDir), `${path.basename(tempRepoDir)}-shared-head-wt`);
+        try {
+            await runGitCmd(['worktree', 'add', '-b', 'feat/shared-head', wtPath, 'main'], tempRepoDir);
+
+            // Main repo creates a checkpoint with main-only untracked file
+            const mainNotes = path.join(tempRepoDir, 'main-notes.txt');
+            fs.writeFileSync(mainNotes, 'main untracked\n', 'utf8');
+            const mainCp = await createReviewCheckpoint(tempRepoDir, 'main-cp');
+            expect(mainCp).to.not.be.null;
+
+            // Linked worktree on the exact same HEAD creates a newer checkpoint with wt-only untracked file
+            await new Promise(r => setTimeout(r, 10));
+            const wtSecret = path.join(wtPath, 'wt-secret.txt');
+            fs.writeFileSync(wtSecret, 'worktree untracked\n', 'utf8');
+            const wtCp = await createReviewCheckpoint(wtPath, 'wt-cp');
+            expect(wtCp).to.not.be.null;
+            expect(wtCp!.hash).to.equal(mainCp!.hash);
+
+            // Rolling back main repo by hash must restore main-notes.txt and NOT leak wt-secret.txt
+            fs.writeFileSync(mainNotes, 'mutated main notes\n', 'utf8');
+            const ok = await rollbackReviewCheckpoint(tempRepoDir, mainCp!.hash);
+            expect(ok).to.be.true;
+            expect(fs.existsSync(path.join(tempRepoDir, 'wt-secret.txt'))).to.be.false;
+            expect(fs.existsSync(mainNotes)).to.be.true;
+            expect(fs.readFileSync(mainNotes, 'utf8')).to.equal('main untracked\n');
+        } finally {
+            await runGitCmd(['worktree', 'remove', '--force', wtPath], tempRepoDir).catch(() => {});
+            fs.rmSync(wtPath, { recursive: true, force: true });
+        }
+    });
 });

@@ -280,10 +280,15 @@ export class AgentHUD implements vscode.Disposable {
             this.scheduleEventRefresh(30);
         };
         this.disconnectListener = () => {
+            this.refreshSequence++;
+            this.refreshCompletedSeq = this.refreshSequence;
             if (this.eventRefreshTimer) {
                 clearTimeout(this.eventRefreshTimer);
                 this.eventRefreshTimer = null;
             }
+            this.latestSnapshot = null;
+            this.latestRawAgents = [];
+            this.latestEnrichedAgents = [];
             this.updateHUDText([]);
         };
 

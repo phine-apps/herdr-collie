@@ -23,6 +23,57 @@ export function setPreServerStartHook(hook: (() => Promise<void>) | null): void 
 }
 
 /**
+ * Probes a Unix domain socket with bounded timeout and single-settlement guarantees.
+ */
+function probeUnixSocket(socketPath: string, timeoutMs: number = 500): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+        let settled = false;
+        let fallbackTimer: NodeJS.Timeout | undefined;
+        let sock: net.Socket | undefined;
+
+        const finish = (result: boolean) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            if (fallbackTimer) {
+                clearTimeout(fallbackTimer);
+                fallbackTimer = undefined;
+            }
+            if (sock) {
+                if (typeof sock.removeAllListeners === 'function') {
+                    sock.removeAllListeners();
+                }
+                if (typeof sock.on === 'function') {
+                    sock.on('error', () => {});
+                }
+                if (typeof sock.destroy === 'function') {
+                    sock.destroy();
+                }
+            }
+            resolve(result);
+        };
+
+        try {
+            sock = net.createConnection(socketPath);
+        } catch {
+            resolve(false);
+            return;
+        }
+
+        if (typeof sock.setTimeout === 'function') {
+            sock.setTimeout(timeoutMs);
+        }
+        fallbackTimer = setTimeout(() => finish(false), timeoutMs);
+
+        sock.on('connect', () => finish(true));
+        sock.on('timeout', () => finish(false));
+        sock.on('error', () => finish(false));
+        sock.on('close', () => finish(false));
+    });
+}
+
+/**
  * Checks if the session server daemon is running, and spawns it in the background if not.
  */
 export async function ensureSessionServerRunning(sessionName: string = 'default'): Promise<boolean> {
@@ -40,16 +91,7 @@ export async function ensureSessionServerRunning(sessionName: string = 'default'
         const socketPath = getSessionSocketPath(sessionName);
         
         // Check if socket is already listening
-        const isAlive = await new Promise<boolean>((resolve) => {
-            const testSock = net.createConnection(socketPath);
-            testSock.on('connect', () => {
-                testSock.destroy();
-                resolve(true);
-            });
-            testSock.on('error', () => {
-                resolve(false);
-            });
-        });
+        const isAlive = await probeUnixSocket(socketPath);
 
         if (isAlive) {
             return true;
@@ -89,16 +131,7 @@ export async function ensureSessionServerRunning(sessionName: string = 'default'
                 if (spawnFailed) {
                     break;
                 }
-                const ready = await new Promise<boolean>((resolve) => {
-                    const s = net.createConnection(socketPath);
-                    s.on('connect', () => {
-                        s.destroy();
-                        resolve(true);
-                    });
-                    s.on('error', () => {
-                        resolve(false);
-                    });
-                });
+                const ready = await probeUnixSocket(socketPath);
                 if (ready) {
                     return true;
                 }

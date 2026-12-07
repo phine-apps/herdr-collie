@@ -109,6 +109,36 @@ describe('swarmPlaybooks Unit Tests', () => {
             expect(localPlan.workspaceLabel).to.equal('demo (main)');
             expect(localPlan.implementer.agentName).to.equal('impl-main');
             expect(localPlan.reviewer.agentName).to.equal('review-main');
+
+            const linkedLocalPlan = buildImplementReviewPlan({
+                topology: 'current-workspace',
+                repoRoot: '/repos/demo',
+                currentWorkspaceRoot: '/repos/demo-feat-linked',
+                currentBranch: 'feat/linked',
+                locationPref: 'sibling',
+                implementer: { cmd: 'claude', agentKind: 'claude' },
+                reviewer: { cmd: 'codex', agentKind: 'codex' },
+                taskPrompt: 'Implement inside linked worktree'
+            });
+
+            expect(linkedLocalPlan.worktreePath).to.equal('/repos/demo-feat-linked');
+            expect(linkedLocalPlan.workspaceLabel).to.equal('demo-feat-linked (feat/linked)');
+            expect(linkedLocalPlan.implementer.agentName).to.equal('impl-feat-linked');
+            expect(linkedLocalPlan.reviewer.agentName).to.equal('review-feat-linked');
+
+            const linkedNewWtPlan = buildImplementReviewPlan({
+                topology: 'new-worktree',
+                repoRoot: '/repos/demo',
+                currentWorkspaceRoot: '/repos/demo-feat-linked',
+                branchName: 'feat/fresh',
+                baseBranch: 'main',
+                locationPref: 'sibling',
+                implementer: { cmd: 'claude', agentKind: 'claude' },
+                reviewer: { cmd: 'codex', agentKind: 'codex' },
+                taskPrompt: 'Create new worktree from main repo'
+            });
+
+            expect(linkedNewWtPlan.worktreePath).to.equal(path.join('/repos', 'demo-feat-fresh'));
         });
     });
 

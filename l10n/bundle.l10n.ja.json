@@ -569,5 +569,6 @@
   "Selected focus target is no longer active.": "選択したフォーカス対象はすでに無効です。",
   "Open {0}": "{0} を開く",
   "File not found: {0}": "ファイルが見つかりません: {0}",
-  "Failed to open file: {0}": "ファイルを開けませんでした: {0}"
+  "Failed to open file: {0}": "ファイルを開けませんでした: {0}",
+  "Failed to snapshot uncommitted changes": "未コミットの変更のスナップショット作成に失敗しました"
 }

@@ -633,15 +633,15 @@ export function parseGitWorktrees(stdout: string): GitWorktreeInfo[] {
     if (!stdout || !stdout.trim()) return [];
     
     const worktrees: GitWorktreeInfo[] = [];
-    const entries = stdout.trim().split(/\n\n+/);
+    const entries = stdout.trim().split(/\r?\n\r?\n+/);
 
     for (const entry of entries) {
         if (!entry.trim()) continue;
-        const lines = entry.split('\n');
+        const lines = entry.split(/\r?\n/);
         const current: Partial<GitWorktreeInfo> = {};
 
         for (const line of lines) {
-            const trimmed = line.trim();
+            const trimmed = line.replace(/\r$/, '').trim();
             if (trimmed.startsWith('worktree ')) {
                 current.worktree = trimmed.substring('worktree '.length).trim();
             } else if (trimmed.startsWith('HEAD ')) {
@@ -660,7 +660,10 @@ export function parseGitWorktrees(stdout: string): GitWorktreeInfo[] {
             }
         }
 
-        if (current.worktree && current.head) {
+        if (current.worktree && (current.head || current.bare)) {
+            if (!current.head) {
+                current.head = '';
+            }
             current.isMain = (worktrees.length === 0);
             worktrees.push(current as GitWorktreeInfo);
         }

@@ -216,4 +216,79 @@ describe('sidebarProviders Unit Tests', () => {
             agentProvider.dispose();
         }
     });
+
+    it('clears currentItems and drops stale in-flight socket and CLI getChildren results after updateSocketClient or dispose', async () => {
+        const origExecFile = cp.execFile;
+        const pendingCliCallbacks: Array<(err: Error | null, stdout: string, stderr: string) => void> = [];
+        (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
+            const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+            pendingCliCallbacks.push(callback);
+            return {} as any;
+        };
+
+        let resolveStaleSnap!: (val: any) => void;
+        let callIdx = 0;
+        const socketA = {
+            isConnected: true,
+            getSnapshot: () => {
+                callIdx++;
+                if (callIdx === 1) {
+                    return Promise.resolve({
+                        workspaces: [{ id: 'w1', label: 'initial-ws', cwd: '/tmp/ws1', focused: true }],
+                        panes: [],
+                        agents: []
+                    });
+                }
+                return new Promise(resolve => { resolveStaleSnap = resolve; });
+            }
+        } as unknown as HerdrSocketClient;
+
+        const disconnectedSocket = {
+            isConnected: false,
+            getSnapshot: async () => null
+        } as unknown as HerdrSocketClient;
+
+        const wsProvider = new HerdrWorkspaceProvider('workspaces', socketA, () => 'vscode');
+        let updateEvents = 0;
+        const sub = wsProvider.onDidUpdateItems(() => { updateEvents++; });
+
+        try {
+            // 1. Populate initial items
+            await wsProvider.getChildren();
+            expect(wsProvider.getCurrentItems()).to.have.lengthOf(1);
+            expect(updateEvents).to.equal(1);
+
+            // 2. Start in-flight socket getChildren(), then switch socket via updateSocketClient()
+            const staleSocketFetch = wsProvider.getChildren();
+            wsProvider.updateSocketClient(disconnectedSocket, { refresh: false });
+            expect(wsProvider.getCurrentItems()).to.deep.equal([]);
+
+            resolveStaleSnap({
+                workspaces: [{ id: 'w-stale', label: 'stale-ws', cwd: '/tmp/stale', focused: true }],
+                panes: [],
+                agents: []
+            });
+            const staleItems = await staleSocketFetch;
+            expect(staleItems).to.deep.equal([]);
+            expect(wsProvider.getCurrentItems()).to.deep.equal([]);
+            expect(updateEvents).to.equal(1);
+
+            // 3. Start in-flight CLI fallback getChildren(), then dispose() before callbacks resolve
+            const cliFetch = wsProvider.getChildren();
+            expect(pendingCliCallbacks).to.have.lengthOf(4);
+            wsProvider.dispose();
+
+            for (const cb of pendingCliCallbacks) {
+                cb(null, JSON.stringify({ workspaces: [{ id: 'w-late', label: 'late', cwd: '/tmp/late' }], panes: [], agents: [], tabs: [] }), '');
+            }
+            const lateCliItems = await cliFetch;
+            expect(lateCliItems).to.deep.equal([]);
+            expect(wsProvider.getCurrentItems()).to.deep.equal([]);
+            expect(updateEvents).to.equal(1);
+        } finally {
+            (cp as any).execFile = origExecFile;
+            sub.dispose();
+            wsProvider.dispose();
+        }
+    });
 });

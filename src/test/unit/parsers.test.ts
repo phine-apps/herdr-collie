@@ -427,6 +427,57 @@ detached
                 isMain: false
             });
         });
+
+        it('parses bare repository entries and handles CRLF line endings', () => {
+            const bareRaw = [
+                'worktree /path/to/repo.git',
+                'bare',
+                '',
+                'worktree /path/to/repo-wt-1',
+                'HEAD abcdef123456',
+                'branch refs/heads/main'
+            ].join('\n');
+
+            const bareResult = parseGitWorktrees(bareRaw);
+            expect(bareResult).to.have.lengthOf(2);
+            expect(bareResult[0]).to.deep.include({
+                worktree: '/path/to/repo.git',
+                bare: true,
+                isMain: true
+            });
+            expect(bareResult[1]).to.deep.equal({
+                worktree: '/path/to/repo-wt-1',
+                head: 'abcdef123456',
+                branch: 'main',
+                isMain: false
+            });
+
+            const crlfRaw = [
+                'worktree C:/repo/main',
+                'HEAD 111111111111',
+                'branch refs/heads/main',
+                '',
+                'worktree C:/repo/wt-feat',
+                'HEAD 222222222222',
+                'branch refs/heads/feat/crlf',
+                ''
+            ].join('\r\n');
+
+            const crlfResult = parseGitWorktrees(crlfRaw);
+            expect(crlfResult).to.have.lengthOf(2);
+            expect(crlfResult[0]).to.deep.equal({
+                worktree: 'C:/repo/main',
+                head: '111111111111',
+                branch: 'main',
+                isMain: true
+            });
+            expect(crlfResult[1]).to.deep.equal({
+                worktree: 'C:/repo/wt-feat',
+                head: '222222222222',
+                branch: 'feat/crlf',
+                isMain: false
+            });
+        });
     });
 
     describe('parseTabs and parseSnapshotTabs', () => {

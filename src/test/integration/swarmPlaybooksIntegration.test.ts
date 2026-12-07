@@ -3,18 +3,20 @@
  * Licensed under the MIT License.
  */
 import '../helpers/mockVscode'; // Must be first to install global mock
-import { resetMockState } from '../helpers/mockVscode';
+import { mockVscode, resetMockState } from '../helpers/mockVscode';
 import { expect } from 'chai';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import cp = require('child_process');
 import { runGitCmd } from '../../executors';
-import { listGitWorktrees, removeWorktree } from '../../worktreeManager';
+import { createWorktree, listGitWorktrees, removeWorktree, resolveWorktreePath } from '../../worktreeManager';
 import {
     buildBestOfNPlan,
     buildImplementReviewPlan,
     executeBestOfNPlaybook,
-    executeImplementReviewPlaybook
+    executeImplementReviewPlaybook,
+    launchSwarmPlaybookWizard
 } from '../../swarmPlaybooks';
 
 describe('Swarm Playbooks Integration Tests (Real Git Worktrees)', function() {
@@ -149,5 +151,96 @@ describe('Swarm Playbooks Integration Tests (Real Git Worktrees)', function() {
             { agentName: 'impl-feat-impl-review', paneId: 'w10:p1', cwd: plan.worktreePath },
             { agentName: 'review-feat-impl-review', paneId: 'w10:p2', cwd: plan.worktreePath }
         ]);
+    });
+
+    it('launches Implementer + Reviewer Current Workspace + Split Panes in the active linked worktree rather than main repo', async () => {
+        const linkedWtDir = resolveWorktreePath(mainRepoDir, 'feat/active-linked-wt', 'sibling');
+        await createWorktree(mainRepoDir, 'feat/active-linked-wt', linkedWtDir, 'main');
+        createdWorktreeDirs.push(linkedWtDir);
+        const realLinkedWtDir = fs.realpathSync(linkedWtDir);
+
+        const origExecFile = cp.execFile;
+        const origShowQuickPick = mockVscode.window.showQuickPick;
+        const origShowInputBox = mockVscode.window.showInputBox;
+        const origWorkspaceFolders = Object.getOwnPropertyDescriptor(mockVscode.workspace, 'workspaceFolders');
+
+        try {
+            Object.defineProperty(mockVscode.workspace, 'workspaceFolders', {
+                configurable: true,
+                get: () => [{ uri: { fsPath: linkedWtDir }, name: 'active-linked-wt', index: 0 }]
+            });
+
+            (cp as any).execFile = (file: string, args: string[], optsOrCb?: any, cb?: any) => {
+                if (file === 'git') {
+                    return origExecFile.call(cp, file, args, optsOrCb, cb);
+                }
+                const callback = typeof optsOrCb === 'function' ? optsOrCb : cb;
+                callback?.(new Error('not found'), '', '');
+                return {} as any;
+            };
+
+            const quickPickDescriptions: string[] = [];
+            mockVscode.window.showQuickPick = async (items: any[]) => {
+                const duoItem = items.find((i: any) => i.playbook === 'implement-review');
+                if (duoItem) return duoItem;
+                const currentWsItem = items.find((i: any) => i.topology === 'current-workspace');
+                if (currentWsItem) {
+                    quickPickDescriptions.push(currentWsItem.description);
+                    return currentWsItem;
+                }
+                return items.find((i: any) => i.cmd === 'CUSTOM') || items[0];
+            };
+
+            let inputIdx = 0;
+            mockVscode.window.showInputBox = async () => {
+                inputIdx++;
+                if (inputIdx === 1) return 'impl-cli';
+                if (inputIdx === 2) return 'rev-cli';
+                return 'Work inside linked worktree';
+            };
+
+            const createdWorkspaces: Array<{ cwd: string; label?: string }> = [];
+            const splitCalls: Array<{ cwd?: string }> = [];
+            const paneInputs: Array<{ paneId: string; text: string }> = [];
+            const fakeSocket: any = {
+                isConnected: true,
+                listIntegrations: async () => [],
+                getSnapshot: async () => ({ agents: [] }),
+                createWorkspace: async (opts: any) => {
+                    createdWorkspaces.push({ cwd: opts.cwd, label: opts.label });
+                    return {
+                        workspace: { workspace_id: 'w-linked' },
+                        tab: { tab_id: 'w-linked:t1' },
+                        root_pane: { pane_id: 'w-linked:p1' }
+                    };
+                },
+                splitPane: async (opts: any) => {
+                    splitCalls.push({ cwd: opts.cwd });
+                    return { pane: { pane_id: 'w-linked:p2' } };
+                },
+                sendPaneInput: async (paneId: string, text: string) => {
+                    paneInputs.push({ paneId, text });
+                }
+            };
+
+            await launchSwarmPlaybookWizard('vscode', undefined, fakeSocket);
+
+            expect(quickPickDescriptions).to.deep.equal([path.basename(realLinkedWtDir)]);
+            expect(createdWorkspaces).to.have.lengthOf(1);
+            expect(createdWorkspaces[0].cwd).to.equal(realLinkedWtDir);
+            expect(createdWorkspaces[0].label).to.equal(`${path.basename(realLinkedWtDir)} (feat/active-linked-wt)`);
+            expect(splitCalls).to.deep.equal([{ cwd: realLinkedWtDir }]);
+            expect(paneInputs).to.have.lengthOf(2);
+            expect(paneInputs[1].text).to.include(realLinkedWtDir);
+        } finally {
+            (cp as any).execFile = origExecFile;
+            mockVscode.window.showQuickPick = origShowQuickPick;
+            mockVscode.window.showInputBox = origShowInputBox;
+            if (origWorkspaceFolders) {
+                Object.defineProperty(mockVscode.workspace, 'workspaceFolders', origWorkspaceFolders);
+            } else {
+                delete (mockVscode.workspace as any).workspaceFolders;
+            }
+        }
     });
 });

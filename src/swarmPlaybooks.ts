@@ -308,6 +308,7 @@ export function buildBestOfNPlan(options: {
 export function buildImplementReviewPlan(options: {
     topology: ImplementReviewTopology;
     repoRoot: string;
+    currentWorkspaceRoot?: string;
     branchName?: string;
     baseBranch?: string;
     currentBranch?: string;
@@ -320,6 +321,7 @@ export function buildImplementReviewPlan(options: {
     const {
         topology,
         repoRoot,
+        currentWorkspaceRoot,
         branchName,
         baseBranch,
         currentBranch,
@@ -347,8 +349,10 @@ export function buildImplementReviewPlan(options: {
         worktreePath = resolveWorktreePath(repoRoot, normalizedBranch, locationPref);
         workspaceLabel = normalizedBranch;
     } else {
+        const targetRoot = currentWorkspaceRoot || repoRoot;
+        worktreePath = targetRoot;
         normalizedBranch = currentBranch || undefined;
-        workspaceLabel = normalizedBranch ? `${path.basename(repoRoot)} (${normalizedBranch})` : path.basename(repoRoot);
+        workspaceLabel = normalizedBranch ? `${path.basename(targetRoot)} (${normalizedBranch})` : path.basename(targetRoot);
     }
 
     const implSeed = normalizedBranch ? `impl-${normalizedBranch}` : 'implementer';
@@ -878,8 +882,20 @@ export async function launchSwarmPlaybookWizard(
     }
 
     const activeDocUri = vscode.window.activeTextEditor?.document?.uri;
-    let repoRoot: string | null = activeDocUri?.scheme === 'file' && activeDocUri.fsPath
-        ? await resolveMainRepoRootFromPath(path.dirname(activeDocUri.fsPath))
+    const activeDocDir = activeDocUri?.scheme === 'file' && activeDocUri.fsPath
+        ? path.dirname(activeDocUri.fsPath)
+        : undefined;
+
+    let currentRepoRoot: string | null = activeDocDir ? await getRepoRoot(activeDocDir) : null;
+    if (!currentRepoRoot) {
+        for (const folder of workspaceFolders) {
+            currentRepoRoot = await getRepoRoot(folder.uri.fsPath);
+            if (currentRepoRoot) break;
+        }
+    }
+
+    let repoRoot: string | null = activeDocDir
+        ? await resolveMainRepoRootFromPath(activeDocDir)
         : null;
     if (!repoRoot) {
         for (const folder of workspaceFolders) {
@@ -891,6 +907,7 @@ export async function launchSwarmPlaybookWizard(
         vscode.window.showErrorMessage(l10n.t('The current workspace is not a Git repository.'));
         return;
     }
+    const activeCheckoutRoot = currentRepoRoot || repoRoot;
 
     const playbookPick = await vscode.window.showQuickPick(
         [
@@ -939,6 +956,7 @@ export async function launchSwarmPlaybookWizard(
     await runImplementReviewWizard(
         sessionName,
         repoRoot,
+        activeCheckoutRoot,
         locationPref,
         allAgentOptions,
         integrations,
@@ -1119,6 +1137,7 @@ async function runBestOfNWizard(
 async function runImplementReviewWizard(
     sessionName: string,
     repoRoot: string,
+    currentRepoRoot: string,
     locationPref: 'sibling' | '.worktrees',
     agentOptions: AgentOptionItem[],
     integrations: ParsedIntegrationInfo[],
@@ -1137,7 +1156,7 @@ async function runImplementReviewWizard(
             },
             {
                 label: `$(root-folder) ${l10n.t('Current Workspace + Split Panes')}`,
-                description: path.basename(repoRoot),
+                description: path.basename(currentRepoRoot),
                 detail: l10n.t('Opens side-by-side Implementer and Reviewer panes on the current repository directory'),
                 topology: 'current-workspace' as ImplementReviewTopology
             }
@@ -1151,7 +1170,9 @@ async function runImplementReviewWizard(
 
     let branchName: string | undefined;
     let baseBranch: string | undefined;
-    let currentBranch = await getCurrentGitBranch(repoRoot);
+    let currentBranch = await getCurrentGitBranch(
+        topologyPick.topology === 'current-workspace' ? currentRepoRoot : repoRoot
+    );
 
     if (topologyPick.topology === 'new-worktree') {
         branchName = await vscode.window.showInputBox({
@@ -1199,6 +1220,7 @@ async function runImplementReviewWizard(
     const plan = buildImplementReviewPlan({
         topology: topologyPick.topology,
         repoRoot,
+        currentWorkspaceRoot: currentRepoRoot,
         branchName,
         baseBranch,
         currentBranch,

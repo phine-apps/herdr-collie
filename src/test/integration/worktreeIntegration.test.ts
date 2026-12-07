@@ -324,5 +324,49 @@ describe('Smart Swarm & Git Worktree Integration Tests (W-01 ~ W-06, A-02, A-05)
             const remaining = await listGitWorktrees(mainRepoDir);
             expect(remaining.some(w => w.worktree === realWorktreePath)).to.be.false;
         });
+
+        it('returns canMerge: false with errorDetails for unrelated histories and invalid refs in verifyWorktreeMerge', async () => {
+            // Invalid / non-existent branch ref
+            const missingRefRes = await verifyWorktreeMerge(mainRepoDir, 'feat/does-not-exist');
+            expect(missingRefRes.canMerge).to.be.false;
+            expect(missingRefRes.hasConflicts).to.be.false;
+            expect(missingRefRes.errorDetails).to.be.a('string').and.not.be.empty;
+
+            // Orphan branch with unrelated histories
+            const orphanWt = resolveWorktreePath(mainRepoDir, 'feat/orphan-history', 'sibling');
+            await runGitCmd(['worktree', 'add', '--orphan', '-b', 'feat/orphan-history', orphanWt], mainRepoDir);
+            try {
+                fs.writeFileSync(path.join(orphanWt, 'ORPHAN.md'), '# Unrelated history\n', 'utf8');
+                await runGitCmd(['add', 'ORPHAN.md'], orphanWt);
+                await runGitCmd(['commit', '-m', 'chore: orphan root'], orphanWt);
+
+                const orphanRes = await verifyWorktreeMerge(mainRepoDir, 'feat/orphan-history', orphanWt);
+                expect(orphanRes.canMerge).to.be.false;
+                expect(orphanRes.errorDetails).to.be.a('string').and.not.be.empty;
+            } finally {
+                await removeWorktree(mainRepoDir, orphanWt, true).catch(() => {});
+            }
+        });
+
+        it('still computes committed diff stats in collectWorktreeScorecardMap when main repo has detached HEAD', async () => {
+            const wtBranch = 'swarm/detached-check';
+            const wtPath = resolveWorktreePath(mainRepoDir, wtBranch, 'sibling');
+            await createWorktree(mainRepoDir, wtBranch, wtPath, 'main');
+            fs.writeFileSync(path.join(wtPath, 'added.ts'), 'export const x = 1;\nexport const y = 2;\n', 'utf8');
+            await runGitCmd(['add', 'added.ts'], wtPath);
+            await runGitCmd(['commit', '-m', 'feat: add file in linked worktree'], wtPath);
+
+            await runGitCmd(['checkout', '--detach'], mainRepoDir);
+
+            const scorecards = await collectWorktreeScorecardMap(mainRepoDir, [
+                { worktree: wtPath, branch: wtBranch }
+            ]);
+
+            const card = scorecards.get(wtPath);
+            expect(card).to.not.be.undefined;
+            expect(card!.filesChanged).to.equal(1);
+            expect(card!.insertions).to.equal(2);
+            expect(card!.deletions).to.equal(0);
+        });
     });
 });

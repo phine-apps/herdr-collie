@@ -513,6 +513,97 @@ describe('FocusHistory Unit Tests', () => {
             expect(liveJump?.target).to.equal('p2');
             expect(history.getSummary('vscode').cursor).to.equal(0);
         });
+
+        it('collapses adjacent duplicate targets created by pruning dead entries in navigate and navigateToIndex', () => {
+            // 1. [X, A, B, A] at cursor 3 (A) with B dead -> Back skips B & duplicate A, lands on X, leaving [X, A]
+            history.recordCollieAttach(makeTarget('X'), 100);
+            history.recordCollieAttach(makeTarget('A'), 200);
+            history.recordCollieAttach(makeTarget('B'), 300);
+            history.recordCollieAttach(makeTarget('A'), 400);
+
+            const liveSet1 = new Set(['X', 'A']);
+            const back1 = history.navigate('back', 'vscode', e => liveSet1.has(e.target));
+            expect(back1?.target).to.equal('X');
+            expect(history.getEntries('vscode').map(e => e.target)).to.deep.equal(['X', 'A']);
+            expect(history.getSummary('vscode')).to.deep.equal({
+                canGoBack: false,
+                canGoForward: true,
+                length: 2,
+                cursor: 0
+            });
+            expect(history.navigate('forward', 'vscode', e => liveSet1.has(e.target))?.target).to.equal('A');
+
+            // 2. [A, B, A] at cursor 2 (A) with B dead -> Back returns undefined and leaves [A]
+            history.reset();
+            history.recordCollieAttach(makeTarget('A'), 100);
+            history.recordCollieAttach(makeTarget('B'), 200);
+            history.recordCollieAttach(makeTarget('A'), 300);
+            expect(history.navigate('back', 'vscode', e => e.target === 'A')).to.equal(undefined);
+            expect(history.getEntries('vscode').map(e => e.target)).to.deep.equal(['A']);
+            expect(history.getSummary('vscode')).to.deep.equal({
+                canGoBack: false,
+                canGoForward: false,
+                length: 1,
+                cursor: 0
+            });
+
+            // 3. [A, B, A, X] at cursor 0 (A) with B dead -> Forward skips B & duplicate A, lands on X, leaving [A, X]
+            history.reset();
+            history.recordCollieAttach(makeTarget('A'), 100);
+            history.recordCollieAttach(makeTarget('B'), 200);
+            history.recordCollieAttach(makeTarget('A'), 300);
+            history.recordCollieAttach(makeTarget('X'), 400);
+            history.navigateToIndex('vscode', 0);
+
+            const fwd = history.navigate('forward', 'vscode', e => e.target !== 'B');
+            expect(fwd?.target).to.equal('X');
+            expect(history.getEntries('vscode').map(e => e.target)).to.deep.equal(['A', 'X']);
+            expect(history.getSummary('vscode')).to.deep.equal({
+                canGoBack: true,
+                canGoForward: false,
+                length: 2,
+                cursor: 1
+            });
+
+            // 4. [X, A, B, A] at cursor 1 (A) with B dead -> Forward prunes [B, A], returns undefined, leaves [X, A]
+            history.reset();
+            history.recordCollieAttach(makeTarget('X'), 100);
+            history.recordCollieAttach(makeTarget('A'), 200);
+            history.recordCollieAttach(makeTarget('B'), 300);
+            history.recordCollieAttach(makeTarget('A'), 400);
+            history.navigateToIndex('vscode', 1);
+
+            expect(history.navigate('forward', 'vscode', e => e.target !== 'B')).to.equal(undefined);
+            expect(history.getEntries('vscode').map(e => e.target)).to.deep.equal(['X', 'A']);
+            expect(history.getSummary('vscode')).to.deep.equal({
+                canGoBack: true,
+                canGoForward: false,
+                length: 2,
+                cursor: 1
+            });
+
+            // 5. navigateToIndex pruning dead B in [X, A, B, A, Y] (cursor at Y=4) deduplicates A and updates cursor to 2
+            history.reset();
+            history.recordCollieAttach(makeTarget('X'), 100);
+            history.recordCollieAttach(makeTarget('A'), 200);
+            history.recordCollieAttach(makeTarget('B'), 300);
+            history.recordCollieAttach(makeTarget('A'), 400);
+            history.recordCollieAttach(makeTarget('Y'), 500);
+
+            expect(history.navigateToIndex('vscode', 2, e => e.target !== 'B')).to.equal(undefined);
+            expect(history.getEntries('vscode').map(e => e.target)).to.deep.equal(['X', 'A', 'Y']);
+            expect(history.getSummary('vscode').cursor).to.equal(2);
+
+            // Also verify cursor on the second A in [X, A, B, A] when navigateToIndex prunes B
+            history.reset();
+            history.recordCollieAttach(makeTarget('X'), 100);
+            history.recordCollieAttach(makeTarget('A'), 200);
+            history.recordCollieAttach(makeTarget('B'), 300);
+            history.recordCollieAttach(makeTarget('A'), 400);
+            expect(history.navigateToIndex('vscode', 2, e => e.target !== 'B')).to.equal(undefined);
+            expect(history.getEntries('vscode').map(e => e.target)).to.deep.equal(['X', 'A']);
+            expect(history.getSummary('vscode').cursor).to.equal(1);
+        });
     });
 
     describe('programmatic navigation lock and 800ms echo suppression', () => {

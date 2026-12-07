@@ -35,7 +35,10 @@ import {
     parseFailingPrChecksJson,
     extractGitHubRunIdFromUrl,
     fetchFailingPrChecksWithLogs,
-    launchWorktreeAgentWizard
+    launchWorktreeAgentWizard,
+    verifyWorktreeMerge,
+    createHerdrWorkspace,
+    collectWorktreeScorecard
 } from '../../worktreeManager';
 
 describe('worktreeManager Unit Tests', () => {
@@ -970,6 +973,265 @@ describe('worktreeManager Unit Tests', () => {
                 rejectedDetached = err.message.includes('detached HEAD');
             }
             expect(rejectedDetached).to.be.true;
+        });
+    });
+
+    describe('verifyWorktreeMerge failure & classic fallback handling', () => {
+        it('returns canMerge: false with errorDetails when merge-tree --write-tree fails for non-CONFLICT reasons and fallback fails', async () => {
+            const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-verify-fail-'));
+            try {
+                (cp as any).execFile = (file: string, args: string[], _opts: any, cb: any) => {
+                    const callback = typeof _opts === 'function' ? _opts : cb;
+                    if (file !== 'git') {
+                        callback(new Error('unexpected'), '', '');
+                        return {} as any;
+                    }
+                    if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') {
+                        callback(null, 'main\n', '');
+                    } else if (args[0] === 'worktree' && args[1] === 'list') {
+                        callback(null, '', '');
+                    } else if (args[0] === 'status') {
+                        callback(null, '', '');
+                    } else if (args[0] === 'merge-tree' && args.includes('--write-tree')) {
+                        callback(new Error('fatal: refusing to merge unrelated histories'), '', 'fatal: refusing to merge unrelated histories');
+                    } else if (args[0] === 'merge-base') {
+                        callback(new Error('exit code 1'), '', '');
+                    } else {
+                        callback(new Error('unexpected git cmd: ' + args.join(' ')), '', '');
+                    }
+                    return {} as any;
+                };
+
+                const res = await verifyWorktreeMerge(tempDir, 'feat/orphan', tempDir);
+                expect(res.canMerge).to.be.false;
+                expect(res.hasConflicts).to.be.false;
+                expect(res.errorDetails).to.include('unrelated histories');
+            } finally {
+                fs.rmSync(tempDir, { recursive: true, force: true });
+            }
+        });
+
+        it('detects removed in local and removed in remote conflicts in classic merge-tree fallback', async () => {
+            const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-verify-classic-'));
+            try {
+                for (const marker of ['removed in local', 'removed in remote']) {
+                    (cp as any).execFile = (file: string, args: string[], _opts: any, cb: any) => {
+                        const callback = typeof _opts === 'function' ? _opts : cb;
+                        if (file !== 'git') {
+                            callback(new Error('unexpected'), '', '');
+                            return {} as any;
+                        }
+                        if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') {
+                            callback(null, 'main\n', '');
+                        } else if (args[0] === 'worktree' && args[1] === 'list') {
+                            callback(null, '', '');
+                        } else if (args[0] === 'status') {
+                            callback(null, '', '');
+                        } else if (args[0] === 'merge-tree' && args.includes('--write-tree')) {
+                            callback(new Error("error: unknown option 'write-tree'"), '', "error: unknown option 'write-tree'");
+                        } else if (args[0] === 'merge-base') {
+                            callback(null, 'abc1234\n', '');
+                        } else if (args[0] === 'merge-tree' && args[1] === 'abc1234') {
+                            callback(null, `${marker}\n  base   100644 deadbeef src/deleted.ts\n`, '');
+                        } else {
+                            callback(new Error('unexpected git cmd'), '', '');
+                        }
+                        return {} as any;
+                    };
+
+                    const res = await verifyWorktreeMerge(tempDir, 'feat/delete-conflict', tempDir);
+                    expect(res.canMerge, `Expected canMerge false for ${marker}`).to.be.false;
+                    expect(res.hasConflicts, `Expected hasConflicts true for ${marker}`).to.be.true;
+                    expect(res.errorDetails).to.include('feat/delete-conflict');
+                }
+            } finally {
+                fs.rmSync(tempDir, { recursive: true, force: true });
+            }
+        });
+    });
+
+    describe('createHerdrWorkspace workspaceId and newest-match lookup', () => {
+        it('matches known workspaceId first without being hijacked by an older workspace sharing cwd or label', async () => {
+            const fakeSocket: any = {
+                isConnected: true,
+                createWorkspace: async () => ({
+                    workspace: { workspace_id: 'w-new' }
+                })
+            };
+
+            (cp as any).execFile = (_file: string, args: string[], _opts: any, cb: any) => {
+                const callback = typeof _opts === 'function' ? _opts : cb;
+                if (args.includes('workspace') && args.includes('list')) {
+                    callback(
+                        null,
+                        JSON.stringify({
+                            workspaces: [
+                                { workspace_id: 'w-old', label: 'feat/wt', cwd: '/repos/wt' },
+                                { workspace_id: 'w-new', label: 'feat/wt', cwd: '/repos/wt' }
+                            ]
+                        }),
+                        ''
+                    );
+                } else if (args.includes('pane') && args.includes('list')) {
+                    callback(
+                        null,
+                        JSON.stringify({
+                            panes: [
+                                { pane_id: 'w-old:p1', workspace_id: 'w-old', cwd: '/repos/wt' },
+                                { pane_id: 'w-new:p1', workspace_id: 'w-new', cwd: '/repos/wt' }
+                            ]
+                        }),
+                        ''
+                    );
+                } else {
+                    callback(new Error('unexpected'), '', '');
+                }
+                return {} as any;
+            };
+
+            const res = await createHerdrWorkspace({
+                sessionName: 'vscode',
+                cwd: '/repos/wt',
+                label: 'feat/wt',
+                socketClient: fakeSocket
+            });
+
+            expect(res.workspaceId).to.equal('w-new');
+            expect(res.rootPaneId).to.equal('w-new:p1');
+        });
+
+        it('does not let an unrelated workspace overwrite a known workspaceId when missing from workspace list', async () => {
+            const fakeSocket: any = {
+                isConnected: true,
+                createWorkspace: async () => ({
+                    workspace: { workspace_id: 'w-new' }
+                })
+            };
+
+            (cp as any).execFile = (_file: string, args: string[], _opts: any, cb: any) => {
+                const callback = typeof _opts === 'function' ? _opts : cb;
+                if (args.includes('workspace') && args.includes('list')) {
+                    callback(
+                        null,
+                        JSON.stringify({
+                            workspaces: [{ workspace_id: 'w-old', label: 'feat/wt', cwd: '/repos/wt' }]
+                        }),
+                        ''
+                    );
+                } else if (args.includes('pane') && args.includes('list')) {
+                    callback(
+                        null,
+                        JSON.stringify({
+                            panes: [
+                                { pane_id: 'w-old:p1', workspace_id: 'w-old', cwd: '/repos/wt' },
+                                { pane_id: 'w-new:p1', workspace_id: 'w-new', cwd: '/repos/wt' }
+                            ]
+                        }),
+                        ''
+                    );
+                } else {
+                    callback(new Error('unexpected'), '', '');
+                }
+                return {} as any;
+            };
+
+            const res = await createHerdrWorkspace({
+                sessionName: 'vscode',
+                cwd: '/repos/wt',
+                label: 'feat/wt',
+                socketClient: fakeSocket
+            });
+
+            expect(res.workspaceId).to.equal('w-new');
+            expect(res.rootPaneId).to.equal('w-new:p1');
+        });
+
+        it('prefers the last/newest workspace when workspaceId is absent and multiple share cwd/label', async () => {
+            (cp as any).execFile = (_file: string, args: string[], _opts: any, cb: any) => {
+                const callback = typeof _opts === 'function' ? _opts : cb;
+                if (args.includes('workspace') && args.includes('create')) {
+                    callback(null, 'created', '');
+                } else if (args.includes('workspace') && args.includes('list')) {
+                    callback(
+                        null,
+                        JSON.stringify({
+                            workspaces: [
+                                { workspace_id: 'w-1', label: 'feat/wt', cwd: '/repos/wt' },
+                                { workspace_id: 'w-2', label: 'feat/wt', cwd: '/repos/wt' }
+                            ]
+                        }),
+                        ''
+                    );
+                } else if (args.includes('pane') && args.includes('list')) {
+                    callback(
+                        null,
+                        JSON.stringify({
+                            panes: [
+                                { pane_id: 'w-1:p1', workspace_id: 'w-1', cwd: '/repos/wt' },
+                                { pane_id: 'w-2:p1', workspace_id: 'w-2', cwd: '/repos/wt' }
+                            ]
+                        }),
+                        ''
+                    );
+                } else {
+                    callback(new Error('unexpected'), '', '');
+                }
+                return {} as any;
+            };
+
+            const res = await createHerdrWorkspace({
+                sessionName: 'vscode',
+                cwd: '/repos/wt',
+                label: 'feat/wt'
+            });
+
+            expect(res.workspaceId).to.equal('w-2');
+            expect(res.rootPaneId).to.equal('w-2:p1');
+        });
+    });
+
+    describe('collectWorktreeScorecard detached HEAD hint guard', () => {
+        it('ignores literal HEAD as baseBranchHint so merge-base falls back to main instead of HEAD..HEAD', async () => {
+            const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-head-hint-'));
+            const mergeBaseArgs: string[][] = [];
+            try {
+                (cp as any).execFile = (file: string, args: string[], _opts: any, cb: any) => {
+                    const callback = typeof _opts === 'function' ? _opts : cb;
+                    if (file !== 'git') {
+                        callback(new Error('unexpected'), '', '');
+                        return {} as any;
+                    }
+                    if (args[0] === 'rev-parse' && args[1] === '--verify') {
+                        const ref = args[args.length - 1];
+                        if (ref === 'HEAD' || ref === 'main') {
+                            callback(null, '1111111111111111111111111111111111111111\n', '');
+                        } else {
+                            callback(new Error('unknown ref'), '', '');
+                        }
+                    } else if (args[0] === 'merge-base') {
+                        mergeBaseArgs.push(args);
+                        callback(null, '2222222222222222222222222222222222222222\n', '');
+                    } else if (args[0] === 'diff' && args[1] === '--shortstat') {
+                        callback(null, ' 1 file changed, 3 insertions(+)\n', '');
+                    } else if (args[0] === 'ls-files') {
+                        callback(null, '', '');
+                    } else if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') {
+                        callback(null, 'main\n', '');
+                    } else if (args[0] === 'status' || args[0] === 'merge-tree') {
+                        callback(null, '', '');
+                    } else {
+                        callback(new Error('unexpected git cmd: ' + args.join(' ')), '', '');
+                    }
+                    return {} as any;
+                };
+
+                const card = await collectWorktreeScorecard(tempDir, tempDir, 'feat/x', 'HEAD');
+                expect(mergeBaseArgs).to.have.lengthOf(1);
+                expect(mergeBaseArgs[0]).to.deep.equal(['merge-base', 'main', 'HEAD']);
+                expect(card.baseBranch).to.equal('main');
+            } finally {
+                fs.rmSync(tempDir, { recursive: true, force: true });
+            }
         });
     });
 });
