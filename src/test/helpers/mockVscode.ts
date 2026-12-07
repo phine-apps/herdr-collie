@@ -557,6 +557,7 @@ export const mockVscode = {
             return view;
         },
         registerFileDecorationProvider: (_provider: any) => ({ dispose: () => {} }),
+        registerTerminalLinkProvider: (_provider: any) => ({ dispose: () => {} }),
         get activeTextEditor() {
             return mockState.activeTextEditor;
         },
@@ -572,7 +573,7 @@ export const mockVscode = {
             const preserveFocus = typeof options === 'object' && options !== null ? Boolean(options.preserveFocus) : false;
             const editor = {
                 document: doc,
-                selection: new MockRange(0, 0, 0, 0),
+                selection: (typeof options === 'object' && options?.selection) ? options.selection : new MockRange(0, 0, 0, 0),
                 selections: [],
                 viewColumn
             };
