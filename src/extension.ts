@@ -75,6 +75,7 @@ import { registerWorktreeCommands } from './commands/worktreeCommands';
 import { registerReviewCommands } from './commands/reviewCommands';
 import { FocusHistory, FocusHistoryCoordinator } from './focusHistory';
 import { AgentPeekProvider, AGENT_PEEK_SCHEME } from './agentPeekProvider';
+import { HerdrTerminalLinkProvider } from './terminalLinkProvider';
 
 export {
     computeGitRelativePath,
@@ -308,6 +309,12 @@ export function activate(context: vscode.ExtensionContext) {
         );
     }
 
+    const terminalLinkProvider = new HerdrTerminalLinkProvider({
+        getSocketClient: () => socketClient,
+        getActiveSession: getActiveSidebarSession,
+        isManagedTerminal: (terminal) => terminalBridge.isManagedTerminal(terminal)
+    });
+
     context.subscriptions.push(
         sessionProvider,
         workspaceProvider,
@@ -318,6 +325,7 @@ export function activate(context: vscode.ExtensionContext) {
         { dispose: () => focusHistory.reset() },
         vscode.workspace.registerTextDocumentContentProvider(AGENT_PEEK_SCHEME, agentPeekProvider),
         vscode.languages.registerCodeLensProvider({ scheme: AGENT_PEEK_SCHEME }, agentPeekProvider),
+        vscode.window.registerTerminalLinkProvider(terminalLinkProvider),
         vscode.workspace.onDidCloseTextDocument((doc) => {
             if (doc?.uri?.scheme === AGENT_PEEK_SCHEME) {
                 const remainingUris = vscode.workspace.textDocuments

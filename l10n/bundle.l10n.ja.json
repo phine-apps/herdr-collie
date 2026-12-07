@@ -566,5 +566,8 @@
   "No focus history recorded for this session.": "このセッションのフォーカス履歴はまだ記録されていません。",
   "Herdr Focus History ({0})": "Herdr フォーカス履歴 ({0})",
   "Select a focus target to jump to": "移動先のフォーカス対象を選択",
-  "Selected focus target is no longer active.": "選択したフォーカス対象はすでに無効です。"
+  "Selected focus target is no longer active.": "選択したフォーカス対象はすでに無効です。",
+  "Open {0}": "{0} を開く",
+  "File not found: {0}": "ファイルが見つかりません: {0}",
+  "Failed to open file: {0}": "ファイルを開けませんでした: {0}"
 }

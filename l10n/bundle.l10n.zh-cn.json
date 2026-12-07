@@ -566,5 +566,8 @@
   "No focus history recorded for this session.": "当前会话尚未记录聚焦历史。",
   "Herdr Focus History ({0})": "Herdr 焦点历史 ({0})",
   "Select a focus target to jump to": "选择要跳转的聚焦目标",
-  "Selected focus target is no longer active.": "所选聚焦目标已不再活跃。"
+  "Selected focus target is no longer active.": "所选聚焦目标已不再活跃。",
+  "Open {0}": "打开 {0}",
+  "File not found: {0}": "找不到文件: {0}",
+  "Failed to open file: {0}": "无法打开文件: {0}"
 }

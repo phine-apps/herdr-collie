@@ -566,5 +566,8 @@
   "No focus history recorded for this session.": "No focus history recorded for this session.",
   "Herdr Focus History ({0})": "Herdr Focus History ({0})",
   "Select a focus target to jump to": "Select a focus target to jump to",
-  "Selected focus target is no longer active.": "Selected focus target is no longer active."
+  "Selected focus target is no longer active.": "Selected focus target is no longer active.",
+  "Open {0}": "Open {0}",
+  "File not found: {0}": "File not found: {0}",
+  "Failed to open file: {0}": "Failed to open file: {0}"
 }

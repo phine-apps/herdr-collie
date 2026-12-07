@@ -137,6 +137,7 @@ export interface TerminalBridge extends vscode.Disposable {
         targetTabId?: string
     ): Promise<boolean>;
     updateHerdrTerminalContext(terminal?: vscode.Terminal): void;
+    isManagedTerminal(terminal: vscode.Terminal): boolean;
     registerListeners(context: vscode.ExtensionContext, getActiveSession: () => string): void;
 }
 
@@ -585,6 +586,7 @@ export function createTerminalBridge(
         restoreTerminalIfNeeded,
         openOrAttachTerminal,
         updateHerdrTerminalContext,
+        isManagedTerminal: (terminal: vscode.Terminal) => extensionManagedTerminals.has(terminal),
         registerListeners,
         dispose
     };
