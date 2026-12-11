@@ -795,8 +795,8 @@ export function stripTerminalControlSequences(raw: string): string {
     const normalized = raw
         // OSC sequences: ESC ] ... BEL or ESC \
         .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-        // DCS / SOS / PM / APC sequences
-        .replace(/\x1b[PX^_][\s\S]*?\x1b\\/g, '')
+        // DCS / SOS / PM / APC sequences (linear-time negated class prevents O(N^2) backtracking)
+        .replace(/\x1b[PX^_][^\x1b]*\x1b\\/g, '')
         // CSI sequences: ESC [ ... final byte
         .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
         // Remaining 2-byte ESC sequences (e.g. charset switches)
@@ -844,9 +844,15 @@ export function formatGitHubIssueTaskPrompt(
         }
     }
 
-    const rawBody = stripTerminalControlSequences(issue.body || '');
+    const rawBodyInput = issue.body || '';
+    const maxRawBodyScan = MAX_ISSUE_BODY_CHARS * 4;
+    const boundedBodyInput = rawBodyInput.length > maxRawBodyScan
+        ? rawBodyInput.slice(0, maxRawBodyScan)
+        : rawBodyInput;
+    const rawBody = stripTerminalControlSequences(boundedBodyInput);
     if (rawBody) {
-        const bodySnippet = rawBody.length > MAX_ISSUE_BODY_CHARS
+        const wasTruncated = rawBodyInput.length > maxRawBodyScan || rawBody.length > MAX_ISSUE_BODY_CHARS;
+        const bodySnippet = wasTruncated
             ? `${rawBody.slice(0, MAX_ISSUE_BODY_CHARS)}\n... [truncated]`
             : rawBody;
         lines.push('');
@@ -895,10 +901,16 @@ export function formatFailingPrChecksPrompt(
         lines.push(`- **${name}** [${state}]${desc}${link}`);
     }
 
-    const rawLog = stripTerminalControlSequences(logSnippet || '');
+    const rawLogInput = logSnippet || '';
+    const maxRawLogScan = MAX_CI_LOG_CHARS * 4;
+    const boundedLogInput = rawLogInput.length > maxRawLogScan
+        ? rawLogInput.slice(rawLogInput.length - maxRawLogScan)
+        : rawLogInput;
+    const rawLog = stripTerminalControlSequences(boundedLogInput);
     if (rawLog) {
-        const trimmedLog = rawLog.length > MAX_CI_LOG_CHARS
-            ? `... [earlier logs truncated]\n${rawLog.slice(rawLog.length - MAX_CI_LOG_CHARS)}`
+        const wasTruncated = rawLogInput.length > maxRawLogScan || rawLog.length > MAX_CI_LOG_CHARS;
+        const trimmedLog = wasTruncated
+            ? `... [earlier logs truncated]\n${rawLog.slice(Math.max(0, rawLog.length - MAX_CI_LOG_CHARS))}`
             : rawLog;
         lines.push('');
         lines.push('### Failed CI Log Tail');

@@ -14,6 +14,7 @@ import {
     GitWorktreeInfo,
     parsePanes,
     parseWorkspaces,
+    parseSnapshotPanes,
     parseSnapshotAgents,
     parseIntegrationStatus,
     parseIntegrationListResult,
@@ -238,10 +239,75 @@ export async function getInstalledAgentOptions(
     ];
 }
 
+export type ShellQuotingKind = 'posix' | 'powershell' | 'cmd';
+
+const POSIX_SHELL_BASENAMES = new Set(['sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'git-bash']);
+
 /**
- * Safely quotes a string for POSIX-compliant shell command arguments
+ * Detects the shell quoting dialect for a target platform and optional pane shell/command hint.
+ * Returns `null` on Windows when the active shell cannot be reliably identified, so callers
+ * can avoid unsafe shell argument interpolation.
  */
-export function quoteForShell(str: string): string {
+export function detectShellQuotingKind(
+    platform: NodeJS.Platform = process.platform,
+    shellHint?: string
+): ShellQuotingKind | null {
+    if (platform !== 'win32') {
+        return 'posix';
+    }
+    const raw = (shellHint || '').trim();
+    if (!raw) {
+        return null;
+    }
+    let firstToken: string;
+    if (raw.startsWith('"')) {
+        firstToken = raw.slice(1).split('"')[0];
+    } else if (raw.startsWith("'")) {
+        firstToken = raw.slice(1).split("'")[0];
+    } else {
+        const exeMatch = raw.match(/^(.*?\.exe)(?:\s|$)/i);
+        firstToken = exeMatch ? exeMatch[1] : raw.split(/\s+/)[0];
+    }
+    firstToken = firstToken.replace(/^['"]+|['"]+$/g, '');
+    const baseName = firstToken
+        .replace(/^.*[\\/]/, '')
+        .replace(/\.exe$/i, '')
+        .toLowerCase();
+    if (!baseName) {
+        return null;
+    }
+    if (baseName === 'pwsh' || baseName === 'powershell') {
+        return 'powershell';
+    }
+    if (baseName === 'cmd') {
+        return 'cmd';
+    }
+    if (POSIX_SHELL_BASENAMES.has(baseName)) {
+        return 'posix';
+    }
+    return null;
+}
+
+/**
+ * Safely quotes a string for shell command arguments on POSIX, PowerShell, or cmd.exe.
+ */
+export function quoteForShell(
+    str: string,
+    platform: NodeJS.Platform = process.platform,
+    shellHint?: string
+): string {
+    const kind = detectShellQuotingKind(platform, shellHint) ?? (platform === 'win32' ? 'cmd' : 'posix');
+    if (kind === 'powershell') {
+        if (!str) return "''";
+        // PowerShell treats both ASCII ' and Unicode curly single quotes as single-quote delimiters
+        return `'` + str.replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&') + `'`;
+    }
+    if (kind === 'cmd') {
+        const normalized = str.replace(/[\r\n\0]+/g, ' ');
+        if (!normalized) return '""';
+        // Keep & | < > ( ) inside double quotes and caret-escape ", %, ! outside quotes
+        return '"' + normalized.replace(/(["%!])/g, '"^$1"') + '"';
+    }
     if (!str) return "''";
     return `'` + str.replace(/'/g, `'\\''`) + `'`;
 }
@@ -249,7 +315,12 @@ export function quoteForShell(str: string): string {
 /**
  * Builds the full agent launch command line string, appending the quoted prompt if provided
  */
-export function buildAgentLaunchCommand(agentCmd: string, prompt?: string): string {
+export function buildAgentLaunchCommand(
+    agentCmd: string,
+    prompt?: string,
+    platform: NodeJS.Platform = process.platform,
+    shellHint?: string
+): string {
     const trimmedCmd = stripTerminalControlSequences(agentCmd).replace(/[\r\n\t]+/g, ' ').trim();
     // Strip terminal control sequences and normalize newlines/tabs to spaces to prevent live PTY injection/breakout
     const normalizedPrompt = prompt
@@ -264,7 +335,7 @@ export function buildAgentLaunchCommand(agentCmd: string, prompt?: string): stri
         return trimmedCmd;
     }
 
-    return `${trimmedCmd} ${quoteForShell(normalizedPrompt)}`;
+    return `${trimmedCmd} ${quoteForShell(normalizedPrompt, platform, shellHint)}`;
 }
 
 /**
@@ -1187,6 +1258,8 @@ export interface StartAgentInPaneOptions {
     prompt?: string;
     cwd?: string;
     socketClient?: HerdrSocketClient;
+    platform?: NodeJS.Platform;
+    shellHint?: string;
 }
 
 export interface StartAgentInPaneResult {
@@ -1212,7 +1285,18 @@ function classifyAgentStartError(err: unknown): 'timeout' | 'already_exists' | '
  * to `pane.send_input` / `pane send-text` for custom commands or older Herdr servers.
  */
 export async function startAgentInPane(options: StartAgentInPaneOptions): Promise<StartAgentInPaneResult> {
-    const { sessionName, paneId, agentName, agentCmd, agentKind, prompt, cwd, socketClient } = options;
+    const {
+        sessionName,
+        paneId,
+        agentName,
+        agentCmd,
+        agentKind,
+        prompt,
+        cwd,
+        socketClient,
+        platform = process.platform,
+        shellHint
+    } = options;
     const trimmedPrompt = prompt ? prompt.trim() : '';
 
     if (agentKind) {
@@ -1287,7 +1371,29 @@ export async function startAgentInPane(options: StartAgentInPaneOptions): Promis
     }
 
     // Fallback: shell command execution via pane input
-    const launchCmd = buildAgentLaunchCommand(agentCmd, trimmedPrompt || undefined);
+    let resolvedShellHint = shellHint;
+    if (platform === 'win32' && !resolvedShellHint && socketClient?.isConnected && typeof socketClient.getSnapshot === 'function') {
+        try {
+            const snap = await socketClient.getSnapshot(1000);
+            const pane = parseSnapshotPanes(snap).find(p => p.id === paneId);
+            if (pane?.command) {
+                resolvedShellHint = pane.command;
+            }
+        } catch {
+            // Ignore snapshot lookup failure; treat Windows shell as unknown
+        }
+    }
+
+    // On Windows, if the pane's active shell cannot be identified, do not interpolate untrusted
+    // prompt text into a shell command line (prevents cmd.exe / PowerShell command injection).
+    const detectedShellKind = detectShellQuotingKind(platform, resolvedShellHint);
+    const canSafelyPassPromptInShell = Boolean(trimmedPrompt) && detectedShellKind !== null;
+    const launchCmd = buildAgentLaunchCommand(
+        agentCmd,
+        canSafelyPassPromptInShell ? trimmedPrompt : undefined,
+        platform,
+        resolvedShellHint
+    );
     if (!launchCmd) {
         return { method: 'fallback', started: false, prompted: false };
     }
@@ -1295,7 +1401,7 @@ export async function startAgentInPane(options: StartAgentInPaneOptions): Promis
     if (socketClient && socketClient.isConnected) {
         try {
             await socketClient.sendPaneInput(paneId, launchCmd, ['enter']);
-            return { method: 'fallback', started: true, prompted: Boolean(trimmedPrompt) };
+            return { method: 'fallback', started: true, prompted: canSafelyPassPromptInShell };
         } catch {
             // Fall back to CLI
         }
@@ -1306,7 +1412,7 @@ export async function startAgentInPane(options: StartAgentInPaneOptions): Promis
             resolve(!err);
         });
     });
-    return { method: 'fallback', started: fallbackOk, prompted: fallbackOk && Boolean(trimmedPrompt) };
+    return { method: 'fallback', started: fallbackOk, prompted: fallbackOk && canSafelyPassPromptInShell };
 }
 
 export interface CreateHerdrWorkspaceOptions {
@@ -1973,7 +2079,8 @@ export async function fetchFailingPrChecksWithLogs(
                     resolve(undefined);
                     return;
                 }
-                const cleaned = stripTerminalControlSequences(stdout);
+                const bounded = stdout.length > 24000 ? stdout.slice(stdout.length - 24000) : stdout;
+                const cleaned = stripTerminalControlSequences(bounded);
                 if (!cleaned) {
                     resolve(undefined);
                     return;

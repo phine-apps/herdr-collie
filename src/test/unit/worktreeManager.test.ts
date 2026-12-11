@@ -14,6 +14,7 @@ import {
     resolveWorktreePath,
     getInstalledAgentOptions,
     SUPPORTED_AGENT_DEFINITIONS,
+    detectShellQuotingKind,
     quoteForShell,
     buildAgentLaunchCommand,
     validateBranchName,
@@ -53,22 +54,46 @@ describe('worktreeManager Unit Tests', () => {
         (cp as any).execFile = originalExecFile;
     });
 
-    describe('quoteForShell', () => {
-        it('quotes empty strings correctly', () => {
-            expect(quoteForShell('')).to.equal("''");
+    describe('quoteForShell & detectShellQuotingKind', () => {
+        it('quotes empty strings correctly on POSIX', () => {
+            expect(quoteForShell('', 'darwin')).to.equal("''");
         });
 
-        it('wraps standard strings in single quotes', () => {
-            expect(quoteForShell('hello world')).to.equal("'hello world'");
+        it('wraps standard strings in single quotes on POSIX', () => {
+            expect(quoteForShell('hello world', 'linux')).to.equal("'hello world'");
         });
 
-        it('escapes embedded single quotes properly', () => {
-            expect(quoteForShell("don't stop")).to.equal("'don'\\''t stop'");
+        it('escapes embedded single quotes properly on POSIX', () => {
+            expect(quoteForShell("don't stop", 'darwin')).to.equal("'don'\\''t stop'");
         });
 
-        it('preserves newlines and special shell characters literally', () => {
+        it('preserves newlines and special shell characters literally on POSIX', () => {
             const complex = 'Line 1\nLine 2 with $VAR and `backticks` and "quotes"';
-            expect(quoteForShell(complex)).to.equal("'Line 1\nLine 2 with $VAR and `backticks` and \"quotes\"'");
+            expect(quoteForShell(complex, 'linux')).to.equal("'Line 1\nLine 2 with $VAR and `backticks` and \"quotes\"'");
+        });
+
+        it('detects shell quoting kind across platforms and Windows shell hints', () => {
+            expect(detectShellQuotingKind('darwin')).to.equal('posix');
+            expect(detectShellQuotingKind('linux', 'cmd.exe')).to.equal('posix');
+            expect(detectShellQuotingKind('win32', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe')).to.equal('powershell');
+            expect(detectShellQuotingKind('win32', '"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo')).to.equal('powershell');
+            expect(detectShellQuotingKind('win32', 'C:\\Windows\\System32\\cmd.exe')).to.equal('cmd');
+            expect(detectShellQuotingKind('win32', 'C:\\Program Files\\Git\\bin\\bash.exe')).to.equal('posix');
+            expect(detectShellQuotingKind('win32', '')).to.be.null;
+            expect(detectShellQuotingKind('win32', 'unknown-shell.exe')).to.be.null;
+        });
+
+        it('quotes safely for Windows PowerShell including ASCII and Unicode single quotes', () => {
+            expect(quoteForShell('', 'win32', 'pwsh.exe')).to.equal("''");
+            expect(quoteForShell("'; Start-Process calc #", 'win32', 'pwsh.exe')).to.equal("'''; Start-Process calc #'");
+            expect(quoteForShell("smart\u2019; calc", 'win32', 'powershell.exe')).to.equal("'smart\u2019\u2019; calc'");
+        });
+
+        it('quotes safely for Windows cmd.exe neutralizing quotes, env vars, and command separators', () => {
+            expect(quoteForShell('', 'win32', 'cmd.exe')).to.equal('""');
+            expect(quoteForShell('foo & calc', 'win32', 'cmd.exe')).to.equal('"foo & calc"');
+            expect(quoteForShell('say "hi" %PATH% !ERR!', 'win32', 'cmd.exe')).to.equal('"say "^""hi"^"" "^%"PATH"^%" "^!"ERR"^!""');
+            expect(quoteForShell('line1\r\nline2', 'win32', 'cmd.exe')).to.equal('"line1 line2"');
         });
     });
 
@@ -370,6 +395,75 @@ describe('worktreeManager Unit Tests', () => {
             expect(calls[0].args[0]).to.equal('w1:p1');
             expect(calls[0].args[1]).to.equal("custom-agent 'Fix tests now'");
             expect(calls[0].args[2]).to.deep.equal(['enter']);
+        });
+
+        it('startAgentInPane uses detected Windows shell quoting from snapshot and omits prompt when Windows shell is unknown', async () => {
+            const sentInputs: string[] = [];
+            const pwshSocket = {
+                isConnected: true,
+                getSnapshot: async () => ({
+                    panes: [{ pane_id: 'w1:p1', workspace_id: 'w1', command: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' }]
+                }),
+                sendPaneInput: async (_paneId: string, text: string) => {
+                    sentInputs.push(text);
+                }
+            } as any;
+
+            const pwshResult = await startAgentInPane({
+                sessionName: 'vscode',
+                paneId: 'w1:p1',
+                agentName: 'custom-ps',
+                agentCmd: 'custom-agent',
+                prompt: "'; Start-Process calc #",
+                platform: 'win32',
+                socketClient: pwshSocket
+            });
+            expect(pwshResult).to.deep.equal({ method: 'fallback', started: true, prompted: true });
+            expect(sentInputs[0]).to.equal("custom-agent '''; Start-Process calc #'");
+
+            const cmdSocket = {
+                isConnected: true,
+                getSnapshot: async () => ({
+                    panes: [{ pane_id: 'w1:p1', workspace_id: 'w1', command: 'C:\\Windows\\System32\\cmd.exe' }]
+                }),
+                sendPaneInput: async (_paneId: string, text: string) => {
+                    sentInputs.push(text);
+                }
+            } as any;
+
+            const cmdResult = await startAgentInPane({
+                sessionName: 'vscode',
+                paneId: 'w1:p1',
+                agentName: 'custom-cmd',
+                agentCmd: 'custom-agent',
+                prompt: 'a" & calc %PATH%',
+                platform: 'win32',
+                socketClient: cmdSocket
+            });
+            expect(cmdResult).to.deep.equal({ method: 'fallback', started: true, prompted: true });
+            expect(sentInputs[1]).to.equal('custom-agent "a"^"" & calc "^%"PATH"^%""');
+
+            const unknownSocket = {
+                isConnected: true,
+                getSnapshot: async () => ({
+                    panes: [{ pane_id: 'w1:p1', workspace_id: 'w1', command: '' }]
+                }),
+                sendPaneInput: async (_paneId: string, text: string) => {
+                    sentInputs.push(text);
+                }
+            } as any;
+
+            const unknownResult = await startAgentInPane({
+                sessionName: 'vscode',
+                paneId: 'w1:p1',
+                agentName: 'custom-unknown',
+                agentCmd: 'custom-agent',
+                prompt: 'untrusted issue body & calc',
+                platform: 'win32',
+                socketClient: unknownSocket
+            });
+            expect(unknownResult).to.deep.equal({ method: 'fallback', started: true, prompted: false });
+            expect(sentInputs[2]).to.equal('custom-agent');
         });
 
         it('formatCreatePullRequestPrompt generates structured gh pr create instructions', () => {
