@@ -842,19 +842,34 @@ export function activate(context: vscode.ExtensionContext) {
             if (!(await isCommandAvailable('herdr'))) {
                 return;
             }
-            execHerdr(['--session', activeSidebarSession, 'pane', 'list'], (pErr, pStdout) => {
+            const targetSession = activeSidebarSession;
+            execHerdr(['--session', targetSession, 'pane', 'list'], (pErr, pStdout) => {
+                if (activeSidebarSession !== targetSession) {
+                    return;
+                }
                 const parsedPanes = (!pErr && pStdout) ? parsePanes(pStdout) : [];
 
-                execHerdr(['--session', activeSidebarSession, 'workspace', 'list'], (wErr, wStdout) => {
+                execHerdr(['--session', targetSession, 'workspace', 'list'], (wErr, wStdout) => {
+                    if (activeSidebarSession !== targetSession) {
+                        return;
+                    }
                     if (!wErr && wStdout) {
                         const parsedWs = parseWorkspaces(wStdout, parsedPanes, os.homedir());
                         const matchedWs = findMatchingWorkspaceForCwd(parsedWs, currentCwd, wsName);
                         if (matchedWs) {
-                            execHerdr(['--session', activeSidebarSession, 'workspace', 'focus', matchedWs.id], () => refreshAllProviders());
+                            execHerdr(['--session', targetSession, 'workspace', 'focus', matchedWs.id], () => {
+                                if (activeSidebarSession === targetSession) {
+                                    refreshAllProviders();
+                                }
+                            });
                             return;
                         }
 
-                        execHerdr(['--session', activeSidebarSession, 'workspace', 'create', '--cwd', currentCwd, '--label', wsName], () => refreshAllProviders());
+                        execHerdr(['--session', targetSession, 'workspace', 'create', '--cwd', currentCwd, '--label', wsName], () => {
+                            if (activeSidebarSession === targetSession) {
+                                refreshAllProviders();
+                            }
+                        });
                     }
                 });
             });

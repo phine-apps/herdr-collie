@@ -12,7 +12,8 @@ import { HerdrSessionSnapshot } from '../../socketClient';
 import {
     HerdrTerminalLinkProvider,
     HerdrTerminalLink,
-    extractPathCandidatesFromLine
+    extractPathCandidatesFromLine,
+    extractSessionFromTerminalName
 } from '../../terminalLinkProvider';
 
 describe('HerdrTerminalLinkProvider Unit Tests', () => {
@@ -195,7 +196,15 @@ describe('HerdrTerminalLinkProvider Unit Tests', () => {
             expect(links[0].filePath).to.equal(homeNote);
         });
 
-        it('returns empty array when Herdr terminal belongs to a different session', async () => {
+        it('returns empty array when Herdr terminal belongs to a different session (including legacy default titles)', async () => {
+            expect(extractSessionFromTerminalName('Herdr')).to.equal('default');
+            expect(extractSessionFromTerminalName('Herdr Workspace: app')).to.equal('default');
+            expect(extractSessionFromTerminalName('Herdr Agent: claude')).to.equal('default');
+            expect(extractSessionFromTerminalName('Herdr (vscode)')).to.equal('vscode');
+            expect(extractSessionFromTerminalName('Herdr Workspace (work): app')).to.equal('work');
+            expect(extractSessionFromTerminalName('Herdr Agent (ops): claude')).to.equal('ops');
+            expect(extractSessionFromTerminalName('zsh')).to.be.undefined;
+
             const provider = createProvider({
                 activeSession: 'vscode',
                 snapshot: {
@@ -204,12 +213,26 @@ describe('HerdrTerminalLinkProvider Unit Tests', () => {
                 }
             });
 
-            const links = await provider.provideTerminalLinks({
-                line: 'See docs/spec.md',
-                terminal: makeTerminal('Herdr (other)')
-            } as any);
+            for (const title of ['Herdr (other)', 'Herdr', 'Herdr Workspace: app', 'Herdr Agent: claude']) {
+                const links = await provider.provideTerminalLinks({
+                    line: 'See docs/spec.md',
+                    terminal: makeTerminal(title)
+                } as any);
+                expect(links, `expected empty links for ${title}`).to.deep.equal([]);
+            }
 
-            expect(links).to.deep.equal([]);
+            const defaultProvider = createProvider({
+                activeSession: 'default',
+                snapshot: {
+                    focused_pane_id: 'p1',
+                    panes: [{ pane_id: 'p1', workspace_id: 'w1', cwd: workspaceA, focused: true }]
+                }
+            });
+            const defaultLinks = await defaultProvider.provideTerminalLinks({
+                line: 'See docs/spec.md',
+                terminal: makeTerminal('Herdr Workspace: app')
+            } as any);
+            expect(defaultLinks).to.have.lengthOf(1);
         });
 
         it('returns empty array when workspace trust is denied', async () => {
