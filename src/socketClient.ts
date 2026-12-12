@@ -231,6 +231,7 @@ export class HerdrSocketClient extends EventEmitter {
     private isDisposed = false;
     private _isConnected = false;
     private wasConnected = false;
+    private recoveringFromDisconnect = false;
     private lastErrorCode: string | undefined;
     private activeRequestCleanups: Set<() => void> = new Set();
     private inFlightSnapshotPromise: Promise<HerdrSessionSnapshot | null> | null = null;
@@ -279,6 +280,7 @@ export class HerdrSocketClient extends EventEmitter {
             this.reconnectTimer = null;
         }
         this.reconnectAttempts = 0;
+        this.recoveringFromDisconnect = false;
         this.connect();
     }
 
@@ -295,6 +297,7 @@ export class HerdrSocketClient extends EventEmitter {
                 if (this.isDisposed || this.socket !== sock) return;
                 this._isConnected = true;
                 this.wasConnected = true;
+                this.recoveringFromDisconnect = false;
                 this.reconnectAttempts = 0;
                 this.lastErrorCode = undefined;
                 this.emit('connect');
@@ -328,27 +331,33 @@ export class HerdrSocketClient extends EventEmitter {
                 if (this.isDisposed || this.socket !== sock) return;
                 const hadConnected = this.wasConnected;
                 this.wasConnected = false;
+                if (hadConnected) {
+                    this.recoveringFromDisconnect = true;
+                }
                 this._isConnected = false;
                 this.socket = null;
                 this.invalidateSnapshotCache();
                 if (hadConnected) {
                     this.emit('disconnect');
                 }
-                this.scheduleReconnect(undefined, hadConnected);
+                this.scheduleReconnect(undefined, hadConnected || this.recoveringFromDisconnect);
             });
         } catch (e: any) {
             if (this.isDisposed) return;
             const hadConnected = this.wasConnected;
             this.wasConnected = false;
+            if (hadConnected) {
+                this.recoveringFromDisconnect = true;
+            }
             this._isConnected = false;
             this.socket = null;
             this.lastErrorCode = (e as NodeJS.ErrnoException)?.code;
             this.emit('error', e);
-            this.scheduleReconnect(undefined, hadConnected);
+            this.scheduleReconnect(undefined, hadConnected || this.recoveringFromDisconnect);
         }
     }
 
-    private scheduleReconnect(customDelayMs?: number, hadConnected: boolean = this.wasConnected): void {
+    private scheduleReconnect(customDelayMs?: number, hadConnected: boolean = this.wasConnected || this.recoveringFromDisconnect): void {
         if (this.isDisposed || this.reconnectTimer) return;
 
         const isUnavailableError = !hadConnected && (this.lastErrorCode === 'ENOENT' || this.lastErrorCode === 'ECONNREFUSED');
@@ -358,6 +367,7 @@ export class HerdrSocketClient extends EventEmitter {
 
         if (this.reconnectAttempts >= maxRetries) {
             // Stop busy reconnection loops when daemon is absent; retryNow() resumes on focus/commands
+            this.recoveringFromDisconnect = false;
             return;
         }
 
@@ -780,6 +790,8 @@ export class HerdrSocketClient extends EventEmitter {
         }
         this.buffer = '';
         this._isConnected = false;
+        this.wasConnected = false;
+        this.recoveringFromDisconnect = false;
         this.removeAllListeners();
     }
 }

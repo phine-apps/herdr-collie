@@ -819,4 +819,91 @@ describe('herdrBridge Unit Tests', () => {
         expect(stageOk).to.be.true;
         expect(execFileCalls).to.deep.include(['--session', 'vscode', 'pane', 'send-text', '--', 'w1:p1', diffPayload]);
     });
+
+    it('ranks exact preferredCwd above nested .worktrees, matches ancestor agent for subdirectory preferredCwd, and normalizes symlinks in sendPromptToHerdr', async () => {
+        const fs = require('fs');
+        const os = require('os');
+        const path = require('path');
+        const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'herdr-bridge-cwd-'));
+        const repoDir = path.join(tempRoot, 'repo');
+        const wtDir = path.join(repoDir, '.worktrees', 'feat-x');
+        const subDir = path.join(repoDir, 'packages', 'app');
+        const otherDir = path.join(tempRoot, 'other');
+        const symlinkRepo = path.join(tempRoot, 'repo-link');
+        fs.mkdirSync(wtDir, { recursive: true });
+        fs.mkdirSync(subDir, { recursive: true });
+        fs.mkdirSync(otherDir, { recursive: true });
+        fs.symlinkSync(repoDir, symlinkRepo, process.platform === 'win32' ? 'junction' : undefined);
+
+        const origShowQuickPick = mockVscode.window.showQuickPick;
+        let capturedItems: any[] = [];
+        (mockVscode.window as any).showQuickPick = async (items: any[]) => {
+            capturedItems = items;
+            return undefined;
+        };
+
+        const fakeSocket = {
+            isConnected: true,
+            getSnapshot: async () => ({
+                workspaces: [
+                    { workspace_id: 'w-wt', label: 'feat-x', cwd: wtDir },
+                    { workspace_id: 'w-other', label: 'other', cwd: otherDir },
+                    { workspace_id: 'w-main', label: 'main', cwd: repoDir }
+                ],
+                panes: [
+                    { pane_id: 'w-wt:p1', name: 'wt-agent', workspace_id: 'w-wt', foreground_cwd: wtDir, command: 'claude' },
+                    { pane_id: 'w-other:p1', name: 'other-agent', workspace_id: 'w-other', foreground_cwd: otherDir, command: 'claude' },
+                    { pane_id: 'w-main:p1', name: 'main-agent', workspace_id: 'w-main', foreground_cwd: repoDir, command: 'claude' }
+                ],
+                agents: [
+                    { pane_id: 'w-wt:p1', name: 'wt-agent', agent_status: 'idle', workspace_id: 'w-wt' },
+                    { pane_id: 'w-other:p1', name: 'other-agent', agent_status: 'idle', workspace_id: 'w-other' },
+                    { pane_id: 'w-main:p1', name: 'main-agent', agent_status: 'idle', workspace_id: 'w-main' }
+                ]
+            })
+        } as unknown as HerdrSocketClient;
+
+        try {
+            // 1. Exact preferredCwd (/repo) must rank above nested worktree (/repo/.worktrees/feat-x)
+            await sendPromptToHerdr({
+                activeSidebarSession: 'vscode',
+                socketClient: fakeSocket,
+                richText: 'Check main',
+                successMsg: 'Sent',
+                quickPickTitle: 'Send',
+                options: { preferredCwd: repoDir }
+            });
+            const agentIdsExact = capturedItems.filter(i => i.isAgent).map(i => i.targetId);
+            expect(agentIdsExact[0]).to.equal('w-main:p1');
+            expect(agentIdsExact[1]).to.equal('w-wt:p1');
+
+            // 2. Subdirectory preferredCwd (/repo/packages/app) must match ancestor agent (/repo) above unrelated (/other)
+            await sendPromptToHerdr({
+                activeSidebarSession: 'vscode',
+                socketClient: fakeSocket,
+                richText: 'Fix subpackage',
+                successMsg: 'Sent',
+                quickPickTitle: 'Send',
+                options: { preferredCwd: subDir }
+            });
+            const agentItemsSub = capturedItems.filter(i => i.isAgent);
+            expect(agentItemsSub[0].targetId).to.equal('w-main:p1');
+            expect(agentItemsSub[0].description).to.include('Target Worktree');
+
+            // 3. Symlinked preferredCwd must normalize via safeRealPath and rank exact match first
+            await sendPromptToHerdr({
+                activeSidebarSession: 'vscode',
+                socketClient: fakeSocket,
+                richText: 'Check symlink',
+                successMsg: 'Sent',
+                quickPickTitle: 'Send',
+                options: { preferredCwd: symlinkRepo }
+            });
+            const agentIdsSymlink = capturedItems.filter(i => i.isAgent).map(i => i.targetId);
+            expect(agentIdsSymlink[0]).to.equal('w-main:p1');
+        } finally {
+            (mockVscode.window as any).showQuickPick = origShowQuickPick;
+            fs.rmSync(tempRoot, { recursive: true, force: true });
+        }
+    });
 });

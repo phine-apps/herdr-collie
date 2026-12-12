@@ -327,5 +327,51 @@ describe('terminalShellManager Unit Tests', () => {
                 monitor.dispose();
             }
         });
+
+        it('does not clear failure indicator when a different terminal with the same name succeeds or closes', async () => {
+            const closeEmitter = new MockEventEmitter<any>();
+            const winAny = mockVscode.window as any;
+            const origClose = winAny.onDidCloseTerminal;
+            winAny.onDidCloseTerminal = closeEmitter.event;
+
+            const monitor = new TerminalShellMonitor(async () => true);
+            try {
+                mockState.configurations.set('herdr-collie.terminal.failureAction', 'statusbar');
+                const termA = { name: 'zsh' } as any;
+                const termB = { name: 'zsh' } as any;
+
+                const failExec = {
+                    commandLine: { value: 'pnpm test' },
+                    read: () => createAsyncChunks(['FAIL'])
+                };
+                monitor.handleExecutionStart({ terminal: termA, execution: failExec });
+                await monitor.handleExecutionEnd({ terminal: termA, execution: failExec, exitCode: 1 });
+
+                const sbItem = mockState.statusBarItems.find(i => i.id === 'herdr-collie.terminalFailure');
+                expect(sbItem?.visible).to.be.true;
+
+                // Succeeding in a different terminal with the same name must not clear termA's indicator
+                const okExec = {
+                    commandLine: { value: 'echo ok' },
+                    read: () => createAsyncChunks(['ok'])
+                };
+                monitor.handleExecutionStart({ terminal: termB, execution: okExec });
+                await monitor.handleExecutionEnd({ terminal: termB, execution: okExec, exitCode: 0 });
+                expect(sbItem?.visible).to.be.true;
+                expect(monitor.getCurrentFailedRecord()?.commandLine).to.equal('pnpm test');
+
+                // Closing termB must not clear termA's indicator either
+                closeEmitter.fire(termB);
+                expect(sbItem?.visible).to.be.true;
+
+                // Closing termA clears the indicator
+                closeEmitter.fire(termA);
+                expect(sbItem?.visible).to.be.false;
+                expect(monitor.getCurrentFailedRecord()).to.be.undefined;
+            } finally {
+                monitor.dispose();
+                winAny.onDidCloseTerminal = origClose;
+            }
+        });
     });
 });

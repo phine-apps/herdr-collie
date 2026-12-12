@@ -39,6 +39,10 @@ function extractResourceUri(arg: unknown): vscode.Uri | undefined {
     return undefined;
 }
 
+function getPreferredCwdForUri(uri: vscode.Uri | undefined): string | undefined {
+    return uri?.scheme === 'file' && uri.fsPath ? path.dirname(uri.fsPath) : undefined;
+}
+
 export function registerContextCommands(context: vscode.ExtensionContext, ctx: CommandContext): void {
     const sendContextDisposable = vscode.commands.registerCommand('herdr-collie.sendContext', async () => {
         if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
@@ -266,9 +270,11 @@ export function registerContextCommands(context: vscode.ExtensionContext, ctx: C
             return;
         }
         const prompt = buildDiagnosticFixPrompt(fileRelPath, doc.getText(), doc.lineCount, diag);
+        const preferredCwd = getPreferredCwdForUri(uri);
         await promptAndDispatchTask(prompt, l10n.t('Fix Issue in {0}', path.basename(fileRelPath)), {
             socketClient: ctx.getSocketClient(),
-            sessionName: ctx.getActiveSidebarSession()
+            sessionName: ctx.getActiveSidebarSession(),
+            ...(preferredCwd ? { preferredCwd } : {})
         });
     });
 
@@ -287,9 +293,11 @@ export function registerContextCommands(context: vscode.ExtensionContext, ctx: C
         const taskTitle = mode === 'fix'
             ? l10n.t('Fix Test "{0}"', testName)
             : l10n.t('Generate Edge Cases for "{0}"', testName);
+        const preferredCwd = getPreferredCwdForUri(uri);
         await promptAndDispatchTask(prompt, taskTitle, {
             socketClient: ctx.getSocketClient(),
-            sessionName: ctx.getActiveSidebarSession()
+            sessionName: ctx.getActiveSidebarSession(),
+            ...(preferredCwd ? { preferredCwd } : {})
         });
     });
 
@@ -305,9 +313,11 @@ export function registerContextCommands(context: vscode.ExtensionContext, ctx: C
         const todoText = todoTextArg || '';
         const snippet = extractSnippet(doc.getText(), Math.max(1, line - 6), Math.min(doc.lineCount, line + 10));
         const prompt = formatTodoPrompt(fileRelPath, todoType, todoText, line, snippet);
+        const preferredCwd = getPreferredCwdForUri(uri);
         await promptAndDispatchTask(prompt, l10n.t('Complete {0} in {1}', todoType, path.basename(fileRelPath)), {
             socketClient: ctx.getSocketClient(),
-            sessionName: ctx.getActiveSidebarSession()
+            sessionName: ctx.getActiveSidebarSession(),
+            ...(preferredCwd ? { preferredCwd } : {})
         });
     });
 

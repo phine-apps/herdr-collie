@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import * as l10n from '@vscode/l10n';
 import * as os from 'os';
 import { execHerdr, ensureSessionServerRunning } from './executors';
-import { isSameOrSubPath } from './formatters';
+import { isSameOrSubPath, normalizePathForComparison, safeRealPath } from './formatters';
 import {
     parseWorkspaces,
     parseAgents,
@@ -27,6 +27,29 @@ export interface TargetQuickPickItem extends vscode.QuickPickItem {
     displayLabel?: string;
     workspaceId?: string;
     priority?: number;
+    cwdSpecificity?: number;
+}
+
+type CwdMatchKind = 'exact' | 'descendant' | 'ancestor' | 'none';
+
+function classifyCwdMatch(candidateCwd: string | undefined, targetCwd: string | undefined): { kind: CwdMatchKind; tier: number; specificity: number } {
+    if (!candidateCwd || !targetCwd) {
+        return { kind: 'none', tier: 0, specificity: 0 };
+    }
+    const resolvedCandidate = safeRealPath(candidateCwd);
+    const resolvedTarget = safeRealPath(targetCwd);
+    const normCandidate = normalizePathForComparison(resolvedCandidate);
+    const normTarget = normalizePathForComparison(resolvedTarget);
+    if (normCandidate === normTarget) {
+        return { kind: 'exact', tier: 3, specificity: 0 };
+    }
+    if (isSameOrSubPath(resolvedCandidate, resolvedTarget)) {
+        return { kind: 'descendant', tier: 2, specificity: -normCandidate.length };
+    }
+    if (isSameOrSubPath(resolvedTarget, resolvedCandidate)) {
+        return { kind: 'ancestor', tier: 1, specificity: normCandidate.length };
+    }
+    return { kind: 'none', tier: 0, specificity: 0 };
 }
 
 export interface SessionQuickPickItem extends vscode.QuickPickItem {
@@ -690,14 +713,16 @@ export async function sendPromptToHerdr(params: {
         const isCurrentSession = sessionName === defaultSession;
 
         panes.forEach(p => {
-            const isMatchedCwd = Boolean(currentCwd && p.cwd && isSameOrSubPath(p.cwd, currentCwd));
-            const isPreferredMatch = Boolean(preferredCwd && p.cwd && isSameOrSubPath(p.cwd, preferredCwd));
+            const currentMatch = classifyCwdMatch(p.cwd, currentCwd);
+            const preferredMatch = classifyCwdMatch(p.cwd, preferredCwd);
+            const isMatchedCwd = currentMatch.kind !== 'none';
+            const isPreferredMatch = preferredMatch.kind !== 'none';
             const tag = isPreferredMatch
                 ? ` (${l10n.t('Target Worktree')})`
                 : (isMatchedCwd ? ` (${l10n.t('Current Project')})` : '');
             const priority =
-                (isPreferredMatch ? 4 : 0) +
-                (isMatchedCwd ? 2 : 0) +
+                (preferredMatch.tier * 10) +
+                (currentMatch.tier * 2) +
                 (isCurrentSession ? 1 : 0);
             const item: TargetQuickPickItem = {
                 label: `[${sessionName}] $(terminal) ${l10n.t('Pane: {0}', p.name || p.id)}`,
@@ -705,7 +730,8 @@ export async function sendPromptToHerdr(params: {
                 targetId: p.id,
                 sessionName,
                 isAgent: false,
-                priority
+                priority,
+                cwdSpecificity: preferredMatch.kind !== 'none' ? preferredMatch.specificity : currentMatch.specificity
             };
             allItems.push(item);
 
@@ -718,16 +744,17 @@ export async function sendPromptToHerdr(params: {
 
         agents.forEach(a => {
             const agentCwd = a.workspaceCwd || (a.workspaceId ? workspaceCwdById.get(a.workspaceId) : undefined);
-            const isMatchedCwd = Boolean(currentCwd && agentCwd && isSameOrSubPath(agentCwd, currentCwd));
+            const currentMatch = classifyCwdMatch(agentCwd, currentCwd);
+            const preferredMatch = classifyCwdMatch(agentCwd, preferredCwd);
             const isPreferredAgent = Boolean(preferredAgentId && a.id === preferredAgentId);
-            const isPreferredCwd = Boolean(preferredCwd && agentCwd && isSameOrSubPath(agentCwd, preferredCwd));
+            const isPreferredCwd = preferredMatch.kind !== 'none';
             const isPreferredMatch = isPreferredAgent || isPreferredCwd;
             const tag = isPreferredMatch ? ` (${l10n.t('Target Worktree')})` : '';
             const priority =
-                (isPreferredAgent ? 8 : 0) +
-                (isPreferredCwd ? 6 : 0) +
-                4 +
-                (isMatchedCwd ? 2 : 0) +
+                (isPreferredAgent ? 100 : 0) +
+                (preferredMatch.tier * 16) +
+                8 +
+                (currentMatch.tier * 2) +
                 (isCurrentSession ? 1 : 0);
             const item: TargetQuickPickItem = {
                 label: `[${sessionName}] $(hubot) ${l10n.t('Agent: {0}', a.name || a.id)}`,
@@ -735,7 +762,8 @@ export async function sendPromptToHerdr(params: {
                 targetId: a.id,
                 sessionName,
                 isAgent: true,
-                priority
+                priority,
+                cwdSpecificity: preferredMatch.kind !== 'none' ? preferredMatch.specificity : currentMatch.specificity
             };
             allItems.push(item);
 
@@ -747,8 +775,12 @@ export async function sendPromptToHerdr(params: {
         });
     }));
 
-    primaryItems.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || (b.isAgent ? 1 : 0) - (a.isAgent ? 1 : 0));
-    allItems.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || (b.isAgent ? 1 : 0) - (a.isAgent ? 1 : 0));
+    const sortTargets = (a: TargetQuickPickItem, b: TargetQuickPickItem) =>
+        (b.priority ?? 0) - (a.priority ?? 0) ||
+        (b.cwdSpecificity ?? 0) - (a.cwdSpecificity ?? 0) ||
+        (b.isAgent ? 1 : 0) - (a.isAgent ? 1 : 0);
+    primaryItems.sort(sortTargets);
+    allItems.sort(sortTargets);
 
     let displayItems: TargetQuickPickItem[] = [];
     const hasOtherOptions = otherItems.length > 0;

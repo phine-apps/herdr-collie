@@ -7,9 +7,9 @@ import * as l10n from '@vscode/l10n';
 import * as path from 'path';
 import * as os from 'os';
 import { detectLanguage, extractSnippet } from './reviewManager';
-import { formatCodeFence, isSameOrSubPath, safeRealPath } from './formatters';
+import { formatCodeFence, isSameOrSubPath, normalizePathForComparison, safeRealPath } from './formatters';
 import { HerdrSocketClient } from './socketClient';
-import { parseSnapshotAgents, parseSnapshotWorkspaces, parseWorkspaces, parsePanes, parseAgents } from './parsers';
+import { ParsedAgent, parseSnapshotAgents, parseSnapshotWorkspaces, parseWorkspaces, parsePanes, parseAgents } from './parsers';
 import { execHerdr } from './executors';
 import { ensureWorkspaceTrustedForAction, isWorkspaceTrusted } from './workspaceTrust';
 
@@ -285,22 +285,52 @@ export function sortAgentsForDispatch(
         other: 3
     };
     const resolvedPreferred = preferredCwd ? safeRealPath(preferredCwd) : undefined;
-    const matchSpecificity = (agent: MicroTaskAgentOption): number => {
-        if (!resolvedPreferred || !agent.cwd) return -1;
+    const normalizedPreferred = resolvedPreferred ? normalizePathForComparison(resolvedPreferred) : '';
+    const matchRank = (agent: MicroTaskAgentOption): { tier: number; tieBreaker: number } => {
+        if (!resolvedPreferred || !agent.cwd) return { tier: 0, tieBreaker: 0 };
         const agentReal = safeRealPath(agent.cwd);
-        if (isSameOrSubPath(agentReal, resolvedPreferred) || isSameOrSubPath(resolvedPreferred, agentReal)) {
-            return agentReal.length;
+        const agentNorm = normalizePathForComparison(agentReal);
+        if (agentNorm && agentNorm === normalizedPreferred) {
+            return { tier: 3, tieBreaker: agentNorm.length };
         }
-        return -1;
+        if (isSameOrSubPath(agentReal, resolvedPreferred)) {
+            return { tier: 2, tieBreaker: -agentNorm.length };
+        }
+        if (isSameOrSubPath(resolvedPreferred, agentReal)) {
+            return { tier: 1, tieBreaker: agentNorm.length };
+        }
+        return { tier: 0, tieBreaker: 0 };
     };
 
     return [...agents].sort((a, b) => {
-        const specDiff = matchSpecificity(b) - matchSpecificity(a);
-        if (specDiff !== 0) return specDiff;
+        const rankA = matchRank(a);
+        const rankB = matchRank(b);
+        if (rankB.tier !== rankA.tier) return rankB.tier - rankA.tier;
+        if (rankB.tieBreaker !== rankA.tieBreaker) return rankB.tieBreaker - rankA.tieBreaker;
         const diff = (priorityWeight[a.statusType] ?? 3) - (priorityWeight[b.statusType] ?? 3);
         if (diff !== 0) return diff;
         return a.name.localeCompare(b.name);
     });
+}
+
+function mapParsedAgentToMicroTaskOption(a: ParsedAgent): MicroTaskAgentOption {
+    let statusType: MicroTaskAgentOption['statusType'] = 'other';
+    const st = (a.status || '').toLowerCase();
+    if (a.statusType === 'done' || st.includes('idle') || st.includes('ready') || st.includes('done')) {
+        statusType = 'idle';
+    } else if (a.statusType === 'blocked' || st.includes('wait') || st.includes('input') || st.includes('confirm') || st.includes('block')) {
+        statusType = 'waiting';
+    } else if (a.statusType === 'working' || st.includes('work') || st.includes('busy') || st.includes('run')) {
+        statusType = 'working';
+    }
+    return {
+        id: a.id,
+        name: a.name || a.id,
+        status: a.status || 'unknown',
+        statusType,
+        workspaceLabel: a.workspaceLabel,
+        cwd: a.workspaceCwd
+    };
 }
 
 /**
@@ -316,25 +346,7 @@ export async function getAvailableAgents(
             if (snapshot) {
                 const workspaces = parseSnapshotWorkspaces(snapshot);
                 const agents = parseSnapshotAgents(snapshot, workspaces);
-                return (agents || []).map(a => {
-                    let statusType: MicroTaskAgentOption['statusType'] = 'other';
-                    const st = (a.status || '').toLowerCase();
-                    if (a.statusType === 'done' || st.includes('idle') || st.includes('ready') || st.includes('done')) {
-                        statusType = 'idle';
-                    } else if (a.statusType === 'blocked' || st.includes('wait') || st.includes('input') || st.includes('blocked')) {
-                        statusType = 'waiting';
-                    } else if (a.statusType === 'working' || st.includes('work') || st.includes('busy')) {
-                        statusType = 'working';
-                    }
-                    return {
-                        id: a.id,
-                        name: a.name || a.id,
-                        status: a.status || 'unknown',
-                        statusType,
-                        workspaceLabel: a.workspaceLabel,
-                        cwd: a.workspaceCwd
-                    };
-                });
+                return (agents || []).map(mapParsedAgentToMicroTaskOption);
             }
         } catch {
             // Fall back to CLI
@@ -363,26 +375,7 @@ export async function getAvailableAgents(
             const parsedPanes = rawPanes ? parsePanes(rawPanes) : [];
             const parsedWorkspaces = rawWorkspaces ? parseWorkspaces(rawWorkspaces, parsedPanes, os.homedir()) : [];
             const parsed = parseAgents(rawAgents, parsedWorkspaces);
-            const list: MicroTaskAgentOption[] = parsed.map(a => {
-                let statusType: MicroTaskAgentOption['statusType'] = 'other';
-                const st = (a.status || '').toLowerCase();
-                if (st.includes('idle') || st.includes('ready') || st.includes('done')) {
-                    statusType = 'idle';
-                } else if (st.includes('wait') || st.includes('input') || st.includes('confirm') || st.includes('block')) {
-                    statusType = 'waiting';
-                } else if (st.includes('work') || st.includes('busy') || st.includes('run')) {
-                    statusType = 'working';
-                }
-                return {
-                    id: a.id,
-                    name: a.name || a.id,
-                    status: a.status || 'unknown',
-                    statusType,
-                    workspaceLabel: a.workspaceLabel,
-                    cwd: a.workspaceCwd
-                };
-            });
-            resolve(list);
+            resolve(parsed.map(mapParsedAgentToMicroTaskOption));
         };
 
         execHerdr([...sessionArgs, 'workspace', 'list'], { skipAutoStart: true }, (err, stdout) => {
