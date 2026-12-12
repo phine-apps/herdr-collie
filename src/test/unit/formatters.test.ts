@@ -24,6 +24,7 @@ import {
     formatDurationCompact,
     findMatchingWorkspaceForCwd,
     isSameOrSubPath,
+    stripTerminalControlSequences,
     formatGitHubIssueTaskPrompt,
     formatFailingPrChecksPrompt
 } from '../../formatters';
@@ -1408,6 +1409,44 @@ describe('formatters Unit Tests', () => {
 
             expect(findAgentForWorktree(repoRoot, [repoRoot, wtSub], agents)).to.be.undefined;
             expect(findAgentForWorktree(wtSub, [repoRoot, wtSub], agents)?.id).to.equal('w2:p1');
+        });
+    });
+
+    describe('stripTerminalControlSequences (ReDoS & Control Sequence Safety)', () => {
+        it('strips DCS, SOS, PM, APC, OSC, CSI, and C0 control sequences while preserving readable text', () => {
+            const input = 'A\x1bP1$rpayload\x1b\\B\x1bXsos\x1b\\C\x1b^pm\x1b\\D\x1b_apc\x1b\\E\x1b[31mRed\x1b[0m\x1b]0;title\x07F\x03';
+            expect(stripTerminalControlSequences(input)).to.equal('ABCDE' + 'RedF');
+        });
+
+        it('handles repeated unclosed DCS sequences in linear time without ReDoS', () => {
+            const adversarial = '\x1bP'.repeat(50000) + 'safe-tail';
+            const start = Date.now();
+            const result = stripTerminalControlSequences(adversarial);
+            const elapsedMs = Date.now() - start;
+            expect(elapsedMs).to.be.lessThan(500);
+            expect(result).to.include('safe-tail');
+            expect(result).to.not.include('\x1b');
+        });
+
+        it('bounds oversized GitHub issue bodies and CI logs before stripping control sequences', () => {
+            const hugeAdversarialBody = 'start ' + '\x1bP'.repeat(100000) + ' end';
+            const start = Date.now();
+            const issuePrompt = formatGitHubIssueTaskPrompt({
+                number: 99,
+                title: 'ReDoS test',
+                body: hugeAdversarialBody
+            });
+            const prPrompt = formatFailingPrChecksPrompt(
+                'fix/redos',
+                [{ name: 'ci', state: 'FAILURE' }],
+                hugeAdversarialBody
+            );
+            const elapsedMs = Date.now() - start;
+            expect(elapsedMs).to.be.lessThan(500);
+            expect(issuePrompt).to.include('[truncated]');
+            expect(prPrompt).to.include('[earlier logs truncated]');
+            expect(issuePrompt).to.not.include('\x1b');
+            expect(prPrompt).to.not.include('\x1b');
         });
     });
 });
