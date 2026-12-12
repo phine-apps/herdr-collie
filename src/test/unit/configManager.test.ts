@@ -157,6 +157,31 @@ sidebar_collapsed_mode = "compact"
             expect(process.env['HERDR_CONFIG_PATH']).to.be.undefined;
         });
 
+        it('should restore pre-existing custom HERDR_CONFIG_PATH when hideSidebar is toggled back to false', async () => {
+            const customUserPath = path.join(tempConfigDir, 'custom-user-herdr.toml');
+            fs.writeFileSync(customUserPath, '[ui]\naccent = "green"\n', 'utf8');
+            const savedEnv = process.env['HERDR_CONFIG_PATH'];
+            process.env['HERDR_CONFIG_PATH'] = customUserPath;
+            setOriginalConfigPathForTesting(customUserPath);
+
+            try {
+                const embeddedPath = await syncHerdrConfig(mockContext, true);
+                expect(embeddedPath).to.be.a('string');
+                expect(envVars.get('HERDR_CONFIG_PATH')).to.equal(embeddedPath);
+                expect(process.env['HERDR_CONFIG_PATH']).to.equal(embeddedPath);
+
+                await syncHerdrConfig(mockContext, false);
+                expect(envVars.get('HERDR_CONFIG_PATH')).to.equal(customUserPath);
+                expect(process.env['HERDR_CONFIG_PATH']).to.equal(customUserPath);
+            } finally {
+                if (savedEnv === undefined) {
+                    delete process.env['HERDR_CONFIG_PATH'];
+                } else {
+                    process.env['HERDR_CONFIG_PATH'] = savedEnv;
+                }
+            }
+        });
+
         it('should watch and synchronize file changes on original config file', async () => {
             const originalConfigFile = path.join(tempConfigDir, 'config.toml');
             fs.writeFileSync(originalConfigFile, '[ui]\naccent = "cyan"\n', 'utf8');

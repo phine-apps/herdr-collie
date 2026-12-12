@@ -253,7 +253,7 @@ export class AgentPeekProvider implements vscode.TextDocumentContentProvider, vs
                 this.openedKeys.add(key);
                 return true;
             } catch (err) {
-                if (!wasPreviouslyOpened) {
+                if (!wasPreviouslyOpened && this.states.get(key)?.fetchSeq === seq) {
                     this.states.delete(key);
                 }
                 throw err;

@@ -8,6 +8,7 @@ import * as path from 'path';
 import { getErrorMessage } from '../executors';
 import { isSameOrSubPath } from '../formatters';
 import {
+    ReviewCheckpoint,
     ReviewChangeTreeItem,
     resolveDiffTargets,
     getDiffCacheDir,
@@ -144,6 +145,16 @@ export function registerReviewCommands(context: vscode.ExtensionContext, ctx: Co
             ? { preferredCwd: reviewTarget.worktreePath, preferredAgentId: reviewTarget.agentId }
             : {};
 
+        let preSubmitCheckpoint: ReviewCheckpoint | null = null;
+        const shouldCreateCheckpoint = Boolean(
+            repoRoot && submitModePick.mode !== 'clipboard' && submitModePick.mode !== 'stage'
+        );
+        if (shouldCreateCheckpoint && repoRoot) {
+            try {
+                preSubmitCheckpoint = await createReviewCheckpoint(repoRoot, 'pre-review-submit');
+            } catch {}
+        }
+
         const delivered = await ctx.reviewController.submitSafely(
             async (prompt) => {
                 if (submitModePick.mode === 'clipboard') {
@@ -174,13 +185,8 @@ export function registerReviewCommands(context: vscode.ExtensionContext, ctx: Co
             }
         );
 
-        if (delivered && repoRoot && submitModePick.mode !== 'clipboard' && submitModePick.mode !== 'crystallize') {
-            try {
-                const cp = await createReviewCheckpoint(repoRoot, 'pre-review-submit');
-                if (cp) {
-                    ctx.reviewChangesProvider.setBaseCheckpoint(cp);
-                }
-            } catch {}
+        if (delivered && preSubmitCheckpoint) {
+            ctx.reviewChangesProvider.setBaseCheckpoint(preSubmitCheckpoint);
         }
     });
 

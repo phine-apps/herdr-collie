@@ -48,8 +48,8 @@ export function registerContextCommands(context: vscode.ExtensionContext, ctx: C
         const text = selection.isEmpty ? editor.document.getText() : editor.document.getText(selection);
         if (!text.trim()) return;
         const fileName = vscode.workspace.asRelativePath(editor.document.uri);
-        const startLine = selection.start.line + 1;
-        const endLine = selection.end.line + 1;
+        const startLine = selection.isEmpty ? 1 : selection.start.line + 1;
+        const endLine = selection.isEmpty ? Math.max(1, editor.document.lineCount) : selection.end.line + 1;
         const richText = formatSelectionContext(fileName, startLine, endLine, editor.document.languageId, text);
         await ctx.sendToHerdr(richText, l10n.t('Context sent successfully'), l10n.t('Send Selection to Herdr'));
     });

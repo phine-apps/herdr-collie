@@ -6,6 +6,7 @@ import { expect } from 'chai';
 import '../helpers/mockVscode';
 import * as fs from 'fs';
 import * as path from 'path';
+import cp = require('child_process');
 import {
     detectLanguage,
     extractSnippet,
@@ -15,6 +16,7 @@ import {
     parseGitStatusPorcelain,
     parseGitDiffNameStatus,
     validateCheckpointRef,
+    listReviewCheckpoints,
     cleanDiffCache,
     getDiffCacheDir,
     buildReviewChangeTree,
@@ -501,6 +503,40 @@ describe('reviewManager Unit Tests', () => {
             const added = controller.addCommentFromEditor(uri, 12, 15, 'Add rate limit', 'login()', wtRoot);
             expect(added.filePath).to.equal(path.join('src', 'auth.ts'));
             controller.dispose();
+        });
+    });
+
+    describe('listReviewCheckpoints', () => {
+        it('prefers embedded checkpoint ID timestamp over Git commit timestamp and falls back when ID has no timestamp', async () => {
+            const origExecFile = cp.execFile;
+            (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                const stdout = [
+                    'herdr/checkpoints/checkpoint_1700000000123_pre-review-submit|aaaaaaa1|1600000000 +0000',
+                    'herdr/checkpoints/custom_named_ref|bbbbbbb2|1650000000 +0000'
+                ].join('\n');
+                callback?.(null, stdout, '');
+                return {} as any;
+            };
+
+            try {
+                const checkpoints = await listReviewCheckpoints('/tmp/fake-repo');
+                expect(checkpoints).to.have.lengthOf(2);
+                expect(checkpoints[0]).to.deep.equal({
+                    id: 'checkpoint_1700000000123_pre-review-submit',
+                    hash: 'aaaaaaa1',
+                    timestamp: 1700000000123,
+                    description: 'checkpoint_1700000000123_pre-review-submit'
+                });
+                expect(checkpoints[1]).to.deep.equal({
+                    id: 'custom_named_ref',
+                    hash: 'bbbbbbb2',
+                    timestamp: 1650000000000,
+                    description: 'custom_named_ref'
+                });
+            } finally {
+                (cp as any).execFile = origExecFile;
+            }
         });
     });
 });

@@ -795,22 +795,28 @@ export function activate(context: vscode.ExtensionContext) {
 
         if (answer !== deleteBtn) return;
 
-        execHerdr(['session', 'stop', trimmedSession], { skipAutoStart: true }, () => {
-            execHerdr(['session', 'delete', trimmedSession], { skipAutoStart: true }, async (err) => {
-                if (err) {
-                    vscode.window.showErrorMessage(l10n.t('Failed to delete session: {0}', err.message));
-                    return;
-                }
-                vscode.window.showInformationMessage(l10n.t('Session "{0}" deleted.', trimmedSession));
-                focusHistory.clearSession(trimmedSession);
-                syncFocusHistoryContext();
+        await new Promise<void>((resolve) => {
+            execHerdr(['session', 'stop', trimmedSession], { skipAutoStart: true }, () => {
+                execHerdr(['session', 'delete', trimmedSession], { skipAutoStart: true }, async (err) => {
+                    try {
+                        if (err) {
+                            vscode.window.showErrorMessage(l10n.t('Failed to delete session: {0}', err.message));
+                            return;
+                        }
+                        vscode.window.showInformationMessage(l10n.t('Session "{0}" deleted.', trimmedSession));
+                        focusHistory.clearSession(trimmedSession);
+                        syncFocusHistoryContext();
 
-                if (activeSidebarSession === trimmedSession) {
-                    const fallbackSession = getSessionName() !== trimmedSession ? getSessionName() : 'default';
-                    await switchToSession(fallbackSession);
-                } else {
-                    refreshAllProviders();
-                }
+                        if (activeSidebarSession === trimmedSession) {
+                            const fallbackSession = getSessionName() !== trimmedSession ? getSessionName() : 'default';
+                            await switchToSession(fallbackSession);
+                        } else {
+                            refreshAllProviders();
+                        }
+                    } finally {
+                        resolve();
+                    }
+                });
             });
         });
     };

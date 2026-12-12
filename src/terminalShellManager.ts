@@ -5,6 +5,7 @@
 import * as vscode from 'vscode';
 import * as l10n from '@vscode/l10n';
 import { formatTerminalOutput, stripTerminalControlSequences } from './formatters';
+import { isHerdrTerminalName } from './herdrBridge';
 import { ensureWorkspaceTrustedForAction, isWorkspaceTrusted } from './workspaceTrust';
 
 export { stripTerminalControlSequences };
@@ -81,7 +82,7 @@ export function truncateOutputTail(text: string, maxChars = DEFAULT_PROMPT_OUTPU
 export function isHerdrManagedTerminal(terminal: { name?: string } | undefined): boolean {
     const name = (terminal?.name || '').trim();
     if (!name) return false;
-    return name === 'Herdr' || name.startsWith('Herdr:') || name.startsWith('Herdr (');
+    return isHerdrTerminalName(name) || name.startsWith('Herdr:');
 }
 
 /**

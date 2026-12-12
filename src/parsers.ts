@@ -208,7 +208,7 @@ export function parseWorkspaces(
                 const fallbackId = asString(wsRaw);
                 if (!fallbackId) return null;
                 const wsPanes = panes.filter(p => p.workspaceId === fallbackId);
-                const cwd = wsPanes.length > 0 ? (wsPanes[0].cwd || '') : '';
+                const cwd = firstNonEmptyString(...wsPanes.map(p => p.cwd));
                 return {
                     id: fallbackId,
                     label: cwd ? (cwd.split(/[\\/]/).filter(Boolean).pop() || cwd) : `Workspace ${fallbackId}`,
@@ -219,7 +219,7 @@ export function parseWorkspaces(
 
             const id = firstNonEmptyString(wsRaw.workspace_id, wsRaw.name, wsRaw.id);
             const wsPanes = panes.filter(p => p.workspaceId === id);
-            const cwd = wsPanes.length > 0 ? (wsPanes[0].cwd || '') : asString(wsRaw.cwd);
+            const cwd = firstNonEmptyString(...wsPanes.map(p => p.cwd), wsRaw.cwd);
 
             const explicitLabel = wsRaw.label ? asString(wsRaw.label) : '';
             let label = explicitLabel;
@@ -565,9 +565,10 @@ export function parseSnapshotWorkspaces(
     return snapshot.workspaces.filter(isRecord).map(ws => {
         const id = firstNonEmptyString(ws.workspace_id, ws.name, ws.id);
         const wsPanes = panes.filter(p => p.workspace_id === id);
-        const cwd = wsPanes.length > 0
-            ? firstNonEmptyString(wsPanes[0].foreground_cwd, wsPanes[0].cwd)
-            : asString(ws.cwd);
+        const cwd = firstNonEmptyString(
+            ...wsPanes.map(p => firstNonEmptyString(p.foreground_cwd, p.cwd)),
+            ws.cwd
+        );
 
         const explicitLabel = ws.label ? asString(ws.label) : '';
         let label = explicitLabel;

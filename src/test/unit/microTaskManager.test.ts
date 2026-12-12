@@ -112,6 +112,14 @@ describe('microTaskManager Unit Tests', () => {
                 testName: 'test_network_retry',
                 isSuite: false
             });
+
+            expect(detectTestAtLine('#[test]', undefined, 'fn test_cache_invalidation() {')).to.be.null;
+            expect(detectTestAtLine('#[tokio::test]', undefined, 'pub async fn test_network_retry() {')).to.be.null;
+            expect(detectTestAtLine('#[test] fn inline_test() {}')).to.deep.equal({
+                isTest: true,
+                testName: 'inline_test',
+                isSuite: false
+            });
         });
 
         it('returns null for non-test code lines', () => {
@@ -433,6 +441,26 @@ describe('microTaskManager Unit Tests', () => {
             };
             const lenses = provider.provideCodeLenses(fakeDoc, { isCancellationRequested: true } as any);
             expect(lenses).to.be.empty;
+        });
+
+        it('emits only 2 CodeLenses on the fn line for a 2-line Rust #[test] function', () => {
+            const lines = [
+                '#[tokio::test]',
+                'async fn handles_timeout() {',
+                '    assert!(true);',
+                '}'
+            ];
+            const fakeDoc: any = {
+                uri: { fsPath: '/app/src/lib.rs', path: '/app/src/lib.rs' },
+                lineCount: lines.length,
+                lineAt: (i: number) => ({ text: lines[i] })
+            };
+            const lenses = provider.provideCodeLenses(fakeDoc, {} as any);
+            expect(lenses).to.have.lengthOf(2);
+            expect(lenses[0].range.start.line).to.equal(1);
+            expect(lenses[0].command?.arguments?.[1]).to.equal('handles_timeout');
+            expect(lenses[1].range.start.line).to.equal(1);
+            expect(lenses[1].command?.arguments?.[1]).to.equal('handles_timeout');
         });
     });
 

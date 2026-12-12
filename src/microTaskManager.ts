@@ -47,7 +47,7 @@ export interface TodoDetectionResult {
 /**
  * Detects whether a line declares a test or test suite across TS/JS, Python, Rust, and Go.
  */
-export function detectTestAtLine(lineText: string, prevLineText?: string): TestDetectionResult | null {
+export function detectTestAtLine(lineText: string, prevLineText?: string, nextLineText?: string): TestDetectionResult | null {
     const trimmed = lineText.trim();
     if (!trimmed) return null;
 
@@ -79,7 +79,8 @@ export function detectTestAtLine(lineText: string, prevLineText?: string): TestD
     }
 
     // Rust: #[test] or #[tokio::test] on previous line or same line
-    const rustFnMatch = trimmed.match(/^(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(/);
+    const rustFnPattern = /^(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(/;
+    const rustFnMatch = trimmed.match(rustFnPattern);
     if (rustFnMatch && prevLineText) {
         const prevTrimmed = prevLineText.trim();
         if (/#\[(?:tokio::)?test\]/.test(prevTrimmed)) {
@@ -87,6 +88,13 @@ export function detectTestAtLine(lineText: string, prevLineText?: string): TestD
         }
     }
     if (trimmed.startsWith('#[test]') || trimmed.startsWith('#[tokio::test]')) {
+        const inlineFnMatch = trimmed.match(/(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(/);
+        if (inlineFnMatch) {
+            return { isTest: true, testName: inlineFnMatch[1], isSuite: false };
+        }
+        if (nextLineText && rustFnPattern.test(nextLineText.trim())) {
+            return null;
+        }
         return { isTest: true, testName: 'test', isSuite: false };
     }
 
@@ -605,9 +613,10 @@ export class HerdrCodeLensProvider implements vscode.CodeLensProvider, vscode.Di
             const line = document.lineAt(i);
             const lineText = line.text;
             const prevLineText = i > 0 ? document.lineAt(i - 1).text : undefined;
+            const nextLineText = i + 1 < document.lineCount ? document.lineAt(i + 1).text : undefined;
 
             // 1. Test Detection
-            const testResult = detectTestAtLine(lineText, prevLineText);
+            const testResult = detectTestAtLine(lineText, prevLineText, nextLineText);
             if (testResult) {
                 const range = new vscode.Range(i, 0, i, 0);
 
