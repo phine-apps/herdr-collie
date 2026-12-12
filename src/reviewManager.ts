@@ -1478,3 +1478,43 @@ export async function listReviewCheckpoints(repoRoot: string): Promise<ReviewChe
         return [];
     }
 }
+
+/**
+ * Deletes a saved review checkpoint (and its companion untracked snapshot ref, if any).
+ */
+export async function deleteReviewCheckpoint(
+    repoRoot: string,
+    checkpointIdOrRef: string
+): Promise<boolean> {
+    if (!validateCheckpointRef(checkpointIdOrRef)) {
+        return false;
+    }
+
+    const trimmed = checkpointIdOrRef.trim();
+    const checkpointId = trimmed
+        .replace(/^refs\/herdr\/checkpoints\//, '')
+        .replace(/^herdr\/checkpoints\//, '');
+    if (!checkpointId || checkpointId.includes('/')) {
+        return false;
+    }
+
+    const scopedId = extractCheckpointScopeId(checkpointId);
+    if (scopedId && scopedId !== computeWorktreeScopeId(repoRoot)) {
+        return false;
+    }
+
+    const mainRef = `refs/herdr/checkpoints/${checkpointId}`;
+    const untrackedRef = `refs/herdr/checkpoint-untracked/${checkpointId}`;
+
+    try {
+        const exists = (await runGitCmd(['rev-parse', '--verify', '--quiet', mainRef], repoRoot)).trim();
+        if (!exists) {
+            return false;
+        }
+        await runGitCmd(['update-ref', '-d', mainRef], repoRoot);
+        await runGitCmd(['update-ref', '-d', untrackedRef], repoRoot).catch(() => {});
+        return true;
+    } catch {
+        return false;
+    }
+}
