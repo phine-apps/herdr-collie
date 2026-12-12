@@ -68,15 +68,16 @@ describe('Workspace Trust (Restricted Mode) Guards', () => {
     });
 
     describe('package.json Restricted Mode declarations', () => {
-        it('marks trust-sensitive configuration keys as restricted and lists them in untrustedWorkspaces', () => {
+        it('keeps restricted: true configuration properties in exact sync with untrustedWorkspaces.restrictedConfigurations', () => {
             const pkgPath = path.resolve(__dirname, '../../../package.json');
             const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
 
             expect(pkg.capabilities?.untrustedWorkspaces?.supported).to.equal('limited');
             const restrictedList: string[] = pkg.capabilities?.untrustedWorkspaces?.restrictedConfigurations || [];
-            const props = pkg.contributes?.configuration?.properties || {};
+            const props: Record<string, any> = pkg.contributes?.configuration?.properties || {};
 
             const expectedRestricted = [
+                'herdr-collie.autoStartServer',
                 'herdr-collie.defaultAgentCommand',
                 'herdr-collie.worktree.postCreateCommand',
                 'herdr-collie.worktree.copyFiles',
@@ -88,6 +89,16 @@ describe('Workspace Trust (Restricted Mode) Guards', () => {
                 expect(restrictedList, `${key} should be listed in restrictedConfigurations`).to.include(key);
                 expect(props[key]?.restricted, `${key} should have restricted: true`).to.equal(true);
             }
+
+            // Dynamic parity check so any future restricted: true setting cannot drift out of sync
+            const restrictedPropKeys = Object.entries(props)
+                .filter(([, schema]) => schema?.restricted === true)
+                .map(([key]) => key)
+                .sort();
+            const declaredRestrictedKeys = [...new Set(restrictedList)].sort();
+
+            expect(declaredRestrictedKeys).to.deep.equal(restrictedPropKeys);
+            expect(restrictedList).to.have.lengthOf(declaredRestrictedKeys.length, 'restrictedConfigurations must not contain duplicates');
         });
     });
 

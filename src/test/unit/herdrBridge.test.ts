@@ -243,7 +243,7 @@ describe('herdrBridge Unit Tests', () => {
             args => args[0] === '--session' && ['workspace', 'pane', 'agent'].includes(args[2]) && args[3] === 'list'
         );
         expect(discoveryCalls).to.be.empty;
-        expect(execFileCalls).to.deep.include(['--session', 'vscode', 'agent', 'prompt', 'w1:p1', 'Check tests']);
+        expect(execFileCalls).to.deep.include(['--session', 'vscode', 'agent', 'prompt', '--', 'w1:p1', 'Check tests']);
     });
 
     it('invalidates stale session switch generations in createSessionSwitchCoordinator', async () => {
@@ -768,5 +768,55 @@ describe('herdrBridge Unit Tests', () => {
             (mockVscode.window as any).createTerminal = origCreateTerminal;
             bridge.dispose();
         }
+    });
+
+    it('places -- before target in sendPromptToHerdr for leading-hyphen payloads across agent prompt, fallback, and stageOnly', async () => {
+        mockState.configurations.set('herdr-collie.sessionName', 'vscode');
+        const diffPayload = '--- a/src/app.ts\n+++ b/src/app.ts';
+
+        const fakeSocket = {
+            isConnected: true,
+            getSnapshot: async () => ({
+                workspaces: [{ workspace_id: 'w1', label: 'herdr-collie', cwd: '/repo/herdr-collie' }],
+                panes: [{ pane_id: 'w1:p1', name: 'claude', workspace_id: 'w1', foreground_cwd: '/repo/herdr-collie', command: 'claude' }],
+                agents: [{ pane_id: 'w1:p1', name: 'claude', agent_status: 'idle', workspace_id: 'w1' }]
+            })
+        } as unknown as HerdrSocketClient;
+
+        // 1. agent prompt fails with agent_not_found -> falls back to pane send-text, both with --
+        (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+            execFileCalls.push([...args]);
+            const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+            if (args.includes('agent') && args.includes('prompt')) {
+                callback?.(new Error('agent_not_found'), '', 'agent_not_found');
+                return {} as any;
+            }
+            callback?.(null, '{}', '');
+            return {} as any;
+        };
+
+        const fallbackOk = await sendPromptToHerdr({
+            activeSidebarSession: 'vscode',
+            socketClient: fakeSocket,
+            richText: diffPayload,
+            successMsg: 'Sent!',
+            quickPickTitle: 'Send Prompt'
+        });
+        expect(fallbackOk).to.be.true;
+        expect(execFileCalls).to.deep.include(['--session', 'vscode', 'agent', 'prompt', '--', 'w1:p1', diffPayload]);
+        expect(execFileCalls).to.deep.include(['--session', 'vscode', 'pane', 'send-text', '--', 'w1:p1', diffPayload]);
+
+        // 2. stageOnly: true sends via pane send-text with --
+        execFileCalls = [];
+        const stageOk = await sendPromptToHerdr({
+            activeSidebarSession: 'vscode',
+            socketClient: fakeSocket,
+            richText: diffPayload,
+            successMsg: 'Staged!',
+            quickPickTitle: 'Stage Prompt',
+            options: { stageOnly: true }
+        });
+        expect(stageOk).to.be.true;
+        expect(execFileCalls).to.deep.include(['--session', 'vscode', 'pane', 'send-text', '--', 'w1:p1', diffPayload]);
     });
 });

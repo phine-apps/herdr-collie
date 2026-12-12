@@ -12,6 +12,8 @@ import {
     extractSnippet,
     formatReviewFeedback,
     HerdrReviewController,
+    HerdrReviewChangesProvider,
+    ReviewTarget,
     ReviewCommentItem,
     parseGitStatusPorcelain,
     parseGitDiffNameStatus,
@@ -566,6 +568,180 @@ describe('reviewManager Unit Tests', () => {
 
             expect(parsed[3].originalFilePath).to.equal('src/orig.ts');
             expect(parsed[3].filePath).to.equal('src/copy.ts');
+        });
+    });
+
+    describe('HerdrReviewChangesProvider async race protection', () => {
+        it('drops stale getChildren results when switching review targets mid-flight', async () => {
+            const origExecFile = cp.execFile;
+            let resolveWorktreeAMergeBase!: () => void;
+            const worktreeA: ReviewTarget = {
+                kind: 'worktree',
+                repoRoot: '/repos/main',
+                worktreePath: '/repos/wt-a',
+                branchName: 'feat/a',
+                label: 'feat/a'
+            };
+            const worktreeB: ReviewTarget = {
+                kind: 'worktree',
+                repoRoot: '/repos/main',
+                worktreePath: '/repos/wt-b',
+                branchName: 'feat/b',
+                label: 'feat/b'
+            };
+
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                const cwd = typeof optionsOrCb === 'object' ? optionsOrCb?.cwd : undefined;
+                if (args[0] === 'rev-parse' && args[1] === '--verify') {
+                    const ref = args[args.length - 1];
+                    if (cwd === '/repos/wt-a' && ref === 'main') {
+                        callback?.(null, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', '');
+                    } else if (cwd === '/repos/wt-b' && ref === 'master') {
+                        callback?.(null, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n', '');
+                    } else {
+                        callback?.(new Error('unknown ref'), '', '');
+                    }
+                    return {} as any;
+                }
+                if (args[0] === 'merge-base') {
+                    if (cwd === '/repos/wt-a') {
+                        resolveWorktreeAMergeBase = () => callback?.(null, '1111111111111111111111111111111111111111\n', '');
+                        return {} as any;
+                    }
+                    callback?.(null, '2222222222222222222222222222222222222222\n', '');
+                    return {} as any;
+                }
+                if (args[0] === 'diff' && args[1] === '--name-status') {
+                    callback?.(null, cwd === '/repos/wt-b' ? 'M\tsrc/b.ts\n' : 'M\tsrc/a.ts\n', '');
+                    return {} as any;
+                }
+                callback?.(null, '', '');
+                return {} as any;
+            };
+
+            const provider = new HerdrReviewChangesProvider(async () => '/repos/main', 'flat');
+            try {
+                provider.setReviewTarget(worktreeA);
+                const stalePromise = provider.getChildren();
+
+                // Switch to worktreeB and complete its load while worktreeA's merge-base is still pending
+                provider.setReviewTarget(worktreeB);
+                const freshItems = await provider.getChildren();
+                expect(freshItems.map(i => i.change.filePath)).to.deep.equal(['src/b.ts']);
+                expect(provider.getEffectiveBaseRef()).to.equal('2222222222222222222222222222222222222222');
+                expect(provider.getEffectiveBaseLabel()).to.equal('master');
+                expect(worktreeB.baseBranch).to.equal('master');
+
+                // Now resolve stale worktreeA merge-base -> must abort without corrupting worktreeB state
+                resolveWorktreeAMergeBase();
+                const staleItems = await stalePromise;
+                expect(staleItems).to.deep.equal([]);
+                expect(provider.getEffectiveBaseRef()).to.equal('2222222222222222222222222222222222222222');
+                expect(provider.getEffectiveBaseLabel()).to.equal('master');
+                expect(worktreeB.baseBranch).to.equal('master');
+                expect(worktreeA.baseBranch).to.be.undefined;
+            } finally {
+                (cp as any).execFile = origExecFile;
+                provider.dispose();
+            }
+        });
+
+        it('handles clearing reviewTarget to null mid-flight without throwing TypeError', async () => {
+            const origExecFile = cp.execFile;
+            let resolveMergeBase!: () => void;
+            let signalMergeBaseStarted!: () => void;
+            const mergeBaseStarted = new Promise<void>(r => { signalMergeBaseStarted = r; });
+            const worktreeA: ReviewTarget = {
+                kind: 'worktree',
+                repoRoot: '/repos/main',
+                worktreePath: '/repos/wt-a',
+                branchName: 'feat/a',
+                label: 'feat/a'
+            };
+
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                if (args[0] === 'rev-parse' && args[1] === '--verify') {
+                    callback?.(null, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', '');
+                    return {} as any;
+                }
+                if (args[0] === 'merge-base') {
+                    resolveMergeBase = () => callback?.(null, '1111111111111111111111111111111111111111\n', '');
+                    signalMergeBaseStarted();
+                    return {} as any;
+                }
+                callback?.(null, '', '');
+                return {} as any;
+            };
+
+            const provider = new HerdrReviewChangesProvider(async () => '/repos/main', 'flat');
+            try {
+                provider.setReviewTarget(worktreeA);
+                const inflight = provider.getChildren();
+                await mergeBaseStarted;
+
+                provider.setReviewTarget(null);
+                resolveMergeBase();
+                const items = await inflight;
+                expect(items).to.deep.equal([]);
+                expect(provider.getEffectiveBaseRef()).to.equal('HEAD');
+                expect(provider.getEffectiveBaseLabel()).to.equal('HEAD');
+            } finally {
+                (cp as any).execFile = origExecFile;
+                provider.dispose();
+            }
+        });
+
+        it('preserves baseCheckpoint override when an earlier worktree merge-base resolves late', async () => {
+            const origExecFile = cp.execFile;
+            let resolveMergeBase!: () => void;
+            let signalMergeBaseStarted!: () => void;
+            const mergeBaseStarted = new Promise<void>(r => { signalMergeBaseStarted = r; });
+            const worktreeA: ReviewTarget = {
+                kind: 'worktree',
+                repoRoot: '/repos/main',
+                worktreePath: '/repos/wt-a',
+                branchName: 'feat/a',
+                label: 'feat/a'
+            };
+
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                if (args[0] === 'rev-parse' && args[1] === '--verify') {
+                    callback?.(null, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', '');
+                    return {} as any;
+                }
+                if (args[0] === 'merge-base') {
+                    resolveMergeBase = () => callback?.(null, '1111111111111111111111111111111111111111\n', '');
+                    signalMergeBaseStarted();
+                    return {} as any;
+                }
+                callback?.(null, '', '');
+                return {} as any;
+            };
+
+            const provider = new HerdrReviewChangesProvider(async () => '/repos/main', 'flat');
+            try {
+                provider.setReviewTarget(worktreeA);
+                const inflight = provider.getChildren();
+                await mergeBaseStarted;
+
+                provider.setBaseCheckpoint({
+                    id: 'cp1',
+                    hash: 'deadbeef1234',
+                    timestamp: 1,
+                    description: 'cp1'
+                });
+                resolveMergeBase();
+                const items = await inflight;
+                expect(items).to.deep.equal([]);
+                expect(provider.getEffectiveBaseRef()).to.equal('deadbeef1234');
+                expect(provider.getEffectiveBaseLabel()).to.equal('cp1');
+            } finally {
+                (cp as any).execFile = origExecFile;
+                provider.dispose();
+            }
         });
     });
 });

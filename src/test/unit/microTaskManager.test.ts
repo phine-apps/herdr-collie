@@ -4,6 +4,7 @@
  */
 import { expect } from 'chai';
 import * as path from 'path';
+import cp = require('child_process');
 import '../helpers/mockVscode';
 import {
     detectTestAtLine,
@@ -18,7 +19,8 @@ import {
     HerdrCodeLensProvider,
     MicroTaskAgentOption,
     promptAndDispatchTask,
-    handleContextTaskDispatch
+    handleContextTaskDispatch,
+    sendPromptToAgent
 } from '../../microTaskManager';
 import { mockState, resetMockState, mockVscode, MockRange, MockPosition } from '../helpers/mockVscode';
 
@@ -543,6 +545,34 @@ describe('microTaskManager Unit Tests', () => {
                 expect(capturedQuickPickItems[0].agent.id).to.equal('w-wt:p1');
             } finally {
                 mockVscode.window.showQuickPick = origShowQuickPick;
+            }
+        });
+    });
+
+    describe('sendPromptToAgent CLI option terminator', () => {
+        it('passes -- before agentId for both agent prompt and fallback pane send-text when prompt starts with hyphen', async () => {
+            const origExecFile = cp.execFile;
+            const cliCalls: string[][] = [];
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                cliCalls.push([...args]);
+                if (args.includes('agent') && args.includes('prompt')) {
+                    callback?.(new Error('agent_not_found'), '', 'agent_not_found');
+                    return {} as any;
+                }
+                callback?.(null, '', '');
+                return {} as any;
+            };
+
+            try {
+                const ok = await sendPromptToAgent('w1:p1', '--- diff header', { sessionName: 'vscode' });
+                expect(ok).to.be.true;
+                expect(cliCalls).to.deep.equal([
+                    ['--session', 'vscode', 'agent', 'prompt', '--', 'w1:p1', '--- diff header'],
+                    ['--session', 'vscode', 'pane', 'send-text', '--', 'w1:p1', '--- diff header']
+                ]);
+            } finally {
+                (cp as any).execFile = origExecFile;
             }
         });
     });

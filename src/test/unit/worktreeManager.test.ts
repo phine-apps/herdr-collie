@@ -92,7 +92,9 @@ describe('worktreeManager Unit Tests', () => {
         it('quotes safely for Windows cmd.exe neutralizing quotes, env vars, and command separators', () => {
             expect(quoteForShell('', 'win32', 'cmd.exe')).to.equal('""');
             expect(quoteForShell('foo & calc', 'win32', 'cmd.exe')).to.equal('"foo & calc"');
-            expect(quoteForShell('say "hi" %PATH% !ERR!', 'win32', 'cmd.exe')).to.equal('"say "^""hi"^"" "^%"PATH"^%" "^!"ERR"^!""');
+            expect(quoteForShell('say "hi" %PATH% !ERR!', 'win32', 'cmd.exe')).to.equal('"say hi PATH ERR"');
+            expect(quoteForShell('a" & calc', 'win32', 'cmd.exe')).to.equal('"a & calc"');
+            expect(quoteForShell('"""%!%', 'win32', 'cmd.exe')).to.equal('""');
             expect(quoteForShell('line1\r\nline2', 'win32', 'cmd.exe')).to.equal('"line1 line2"');
         });
     });
@@ -440,8 +442,8 @@ describe('worktreeManager Unit Tests', () => {
                 platform: 'win32',
                 socketClient: cmdSocket
             });
-            expect(cmdResult).to.deep.equal({ method: 'fallback', started: true, prompted: true });
-            expect(sentInputs[1]).to.equal('custom-agent "a"^"" & calc "^%"PATH"^%""');
+            expect(cmdResult).to.deep.equal({ method: 'fallback', started: true, prompted: false });
+            expect(sentInputs[1]).to.equal('custom-agent');
 
             const unknownSocket = {
                 isConnected: true,
@@ -1434,6 +1436,67 @@ describe('worktreeManager Unit Tests', () => {
         it('doubles trailing backslashes in cmd mode so the closing double quote is not escaped', () => {
             expect(quoteForShell('C:\\repo\\dir\\', 'win32', 'cmd')).to.equal('"C:\\repo\\dir\\\\"');
             expect(quoteForShell('trailing\\\\', 'win32', 'cmd')).to.equal('"trailing\\\\\\\\"');
+        });
+    });
+
+    describe('CLI option-terminator and label validation hardening', () => {
+        it('startAgentInPane CLI fallback passes -- before positional args for agent prompt and pane send-text', async () => {
+            const cliCalls: string[][] = [];
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                cliCalls.push([...args]);
+                callback?.(null, '', '');
+                return {} as any;
+            };
+
+            const nativeRes = await startAgentInPane({
+                sessionName: 'vscode',
+                paneId: 'w1:p1',
+                agentName: 'feat-auth',
+                agentCmd: 'claude',
+                agentKind: 'claude',
+                prompt: '--help',
+                cwd: '/repo'
+            });
+            expect(nativeRes).to.deep.equal({ method: 'native', started: true, prompted: true });
+            expect(cliCalls).to.deep.include(['--session', 'vscode', 'agent', 'prompt', '--', 'feat-auth', '--help']);
+
+            cliCalls.length = 0;
+            const fallbackRes = await startAgentInPane({
+                sessionName: 'vscode',
+                paneId: 'w1:p1',
+                agentName: 'custom-run',
+                agentCmd: 'custom-agent',
+                prompt: '--flag',
+                platform: 'darwin'
+            });
+            expect(fallbackRes).to.deep.equal({ method: 'fallback', started: true, prompted: true });
+            expect(cliCalls).to.deep.include(['--session', 'vscode', 'pane', 'send-text', '--', 'w1:p1', "custom-agent '--flag'\n"]);
+        });
+
+        it('createHerdrWorkspace CLI fallback rejects leading-hyphen label before invoking execHerdr', async () => {
+            let execCalls = 0;
+            (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
+                execCalls++;
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                callback?.(null, '', '');
+                return {} as any;
+            };
+
+            for (const badLabel of ['--cwd', ' -evil']) {
+                let caught: Error | undefined;
+                try {
+                    await createHerdrWorkspace({
+                        sessionName: 'vscode',
+                        cwd: '/repos/wt',
+                        label: badLabel
+                    });
+                } catch (err: any) {
+                    caught = err;
+                }
+                expect(caught?.message).to.include('Workspace label cannot start with a hyphen (-)');
+            }
+            expect(execCalls).to.equal(0);
         });
     });
 });

@@ -2207,10 +2207,20 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
                 expect(socketCalls.inputs).to.be.empty;
                 expect(socketCalls.prompts).to.be.empty;
                 expect(cliInvocations).to.deep.equal([
-                    ['--session', 'session-b', 'pane', 'send-keys', 'w2:p1', 'y', 'enter'],
-                    ['--session', 'session-b', 'pane', 'send-text', 'w2:p1', 'proceed'],
-                    ['--session', 'session-b', 'pane', 'send-keys', 'w2:p1', 'enter'],
-                    ['--session', 'session-b', 'agent', 'prompt', 'w2:p1', 'run tests']
+                    ['--session', 'session-b', 'pane', 'send-keys', '--', 'w2:p1', 'y', 'enter'],
+                    ['--session', 'session-b', 'pane', 'send-text', '--', 'w2:p1', 'proceed'],
+                    ['--session', 'session-b', 'pane', 'send-keys', '--', 'w2:p1', 'enter'],
+                    ['--session', 'session-b', 'agent', 'prompt', '--', 'w2:p1', 'run tests']
+                ]);
+
+                // Leading-hyphen payloads must also be placed after `--` option terminator
+                cliInvocations.length = 0;
+                expect(await hud.sendPromptToAgentPublic('w2:p1', '--- a/foo.ts', '/tmp/wt', 'session-b')).to.be.true;
+                expect(await hud.sendReplyInputToAgent('w2:p1', '--help', ['enter'], 'session-b')).to.be.true;
+                expect(cliInvocations).to.deep.equal([
+                    ['--session', 'session-b', 'agent', 'prompt', '--', 'w2:p1', '--- a/foo.ts'],
+                    ['--session', 'session-b', 'pane', 'send-text', '--', 'w2:p1', '--help'],
+                    ['--session', 'session-b', 'pane', 'send-keys', '--', 'w2:p1', 'enter']
                 ]);
 
                 // Active-session dispatch (explicit or omitted sessionName) uses connected socketClient

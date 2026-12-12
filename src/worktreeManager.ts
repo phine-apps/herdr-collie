@@ -303,13 +303,12 @@ export function quoteForShell(
         return `'` + str.replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&') + `'`;
     }
     if (kind === 'cmd') {
-        const normalized = str.replace(/[\r\n\0]+/g, ' ');
+        const normalized = str.replace(/[\r\n\0]+/g, ' ').replace(/["%!]/g, '');
         if (!normalized) return '""';
-        // Keep & | < > ( ) inside double quotes, caret-escape ", %, ! outside quotes,
-        // and double trailing backslashes before the closing quote for CommandLineToArgvW.
-        const escaped = normalized
-            .replace(/(["%!])/g, '"^$1"')
-            .replace(/(\\*)$/, '$1$1');
+        // Double quotes neutralize & | < > ( ) in cmd.exe; stripping ", %, ! prevents
+        // quote breakout, .cmd batch shim expansion, and odd-quote argv splitting, while
+        // doubling trailing backslashes protects the closing quote for CommandLineToArgvW.
+        const escaped = normalized.replace(/(\\*)$/, '$1$1');
         return '"' + escaped + '"';
     }
     if (!str) return "''";
@@ -1392,7 +1391,7 @@ export async function startAgentInPane(options: StartAgentInPaneOptions): Promis
                 if (!prompted) {
                     prompted = await new Promise<boolean>((resolve) => {
                         execHerdr(
-                            ['--session', sessionName, 'agent', 'prompt', agentName, trimmedPrompt],
+                            ['--session', sessionName, 'agent', 'prompt', '--', agentName, trimmedPrompt],
                             { cwd },
                             (err) => resolve(!err)
                         );
@@ -1421,10 +1420,12 @@ export async function startAgentInPane(options: StartAgentInPaneOptions): Promis
         }
     }
 
-    // On Windows, if the pane's active shell cannot be identified, do not interpolate untrusted
-    // prompt text into a shell command line (prevents cmd.exe / PowerShell command injection).
+    // On Windows, if the pane's active shell cannot be identified or is cmd.exe (where batch
+    // shims like *.cmd re-parse arguments), do not interpolate untrusted prompt text into a
+    // shell command line.
     const detectedShellKind = detectShellQuotingKind(platform, resolvedShellHint);
-    const canSafelyPassPromptInShell = Boolean(trimmedPrompt) && detectedShellKind !== null;
+    const canSafelyPassPromptInShell =
+        Boolean(trimmedPrompt) && detectedShellKind !== null && detectedShellKind !== 'cmd';
     const launchCmd = buildAgentLaunchCommand(
         agentCmd,
         canSafelyPassPromptInShell ? trimmedPrompt : undefined,
@@ -1445,7 +1446,7 @@ export async function startAgentInPane(options: StartAgentInPaneOptions): Promis
     }
 
     const fallbackOk = await new Promise<boolean>((resolve) => {
-        execHerdr(['--session', sessionName, 'pane', 'send-text', paneId, `${launchCmd}\n`], { cwd }, (err) => {
+        execHerdr(['--session', sessionName, 'pane', 'send-text', '--', paneId, `${launchCmd}\n`], { cwd }, (err) => {
             resolve(!err);
         });
     });
@@ -1521,8 +1522,12 @@ export async function createHerdrWorkspace(options: CreateHerdrWorkspaceOptions)
 
     if (!workspaceId && !rootPaneId) {
         const createArgs = ['--session', sessionName, 'workspace', 'create', '--cwd', cwd];
-        if (label) {
-            createArgs.push('--label', label);
+        const trimmedLabel = label?.trim();
+        if (trimmedLabel) {
+            if (trimmedLabel.startsWith('-')) {
+                throw new Error(l10n.t('Workspace label cannot start with a hyphen (-)'));
+            }
+            createArgs.push('--label', trimmedLabel);
         }
         createArgs.push(focus ? '--focus' : '--no-focus');
 
