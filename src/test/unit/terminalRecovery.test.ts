@@ -39,6 +39,19 @@ describe('Terminal Recovery & Health Unit Tests', () => {
     });
 
     describe('isHerdrRunningInTerminal', () => {
+        let origPlatformDesc: PropertyDescriptor | undefined;
+
+        beforeEach(() => {
+            origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+            Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' });
+        });
+
+        afterEach(() => {
+            if (origPlatformDesc) {
+                Object.defineProperty(process, 'platform', origPlatformDesc);
+            }
+        });
+
         it('returns false when terminal has exited (exitStatus is defined)', async () => {
             const mockTerminal: any = {
                 name: 'Herdr (vscode)',

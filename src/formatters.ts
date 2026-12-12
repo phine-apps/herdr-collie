@@ -385,7 +385,9 @@ export function isSameOrSubPath(candidatePath?: string, basePath?: string): bool
 
 export function safeRealPath(targetPath: string): string {
     try {
-        return fs.realpathSync(targetPath);
+        return typeof fs.realpathSync.native === 'function'
+            ? fs.realpathSync.native(targetPath)
+            : fs.realpathSync(targetPath);
     } catch {
         return path.resolve(targetPath);
     }

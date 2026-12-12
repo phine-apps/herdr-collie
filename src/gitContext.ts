@@ -113,13 +113,16 @@ export async function getWorktreesForCwds(cwds: (string | undefined)[]): Promise
 }
 
 function tryRealpath(targetPath: string): string {
+    const realpathFn = typeof fs.realpathSync.native === 'function'
+        ? fs.realpathSync.native
+        : fs.realpathSync;
     try {
-        return fs.realpathSync(targetPath);
+        return realpathFn(targetPath);
     } catch {
         const parent = path.dirname(targetPath);
         if (parent && parent !== targetPath) {
             try {
-                return path.join(fs.realpathSync(parent), path.basename(targetPath));
+                return path.join(realpathFn(parent), path.basename(targetPath));
             } catch {
                 // Fall back to original path when parent cannot be resolved
             }

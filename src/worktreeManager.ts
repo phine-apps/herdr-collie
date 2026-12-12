@@ -381,7 +381,7 @@ export async function getRepoRoot(cwd: string): Promise<string | null> {
     try {
         const stdout = await runGitCmd(['rev-parse', '--show-toplevel'], cwd);
         const root = stdout.trim();
-        return root.length > 0 ? root : null;
+        return root.length > 0 ? path.normalize(root) : null;
     } catch {
         return null;
     }
@@ -402,7 +402,7 @@ export async function resolveMainRepoRootFromPath(targetPath?: string): Promise<
         const worktrees = await listGitWorktrees(topLevel);
         const mainWt = worktrees.find(w => w.isMain && !w.bare);
         if (mainWt?.worktree) {
-            return mainWt.worktree;
+            return path.normalize(mainWt.worktree);
         }
     } catch {
         // Fall back to rev-parse toplevel
