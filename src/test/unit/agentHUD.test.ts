@@ -2451,7 +2451,9 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
                 fs.writeFileSync(srcFile, 'export const x: number = "bad";\n', 'utf8');
                 fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : undefined);
 
-                const realFilePath = fs.realpathSync(srcFile);
+                const realFilePath = typeof fs.realpathSync.native === 'function'
+                    ? fs.realpathSync.native(srcFile)
+                    : fs.realpathSync(srcFile);
                 mockState.workspaceDiagnostics = [[
                     MockUri.file(realFilePath),
                     [new MockDiagnostic(new MockRange(0, 0, 0, 10), 'Type mismatch', MockDiagnosticSeverity.Error)]

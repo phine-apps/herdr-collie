@@ -10,7 +10,7 @@ import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import * as l10n from '@vscode/l10n';
 import { runGitCmd, getErrorMessage } from './executors';
-import { formatCodeFence } from './formatters';
+import { formatCodeFence, safeRealPath } from './formatters';
 import { isWorkspaceTrusted } from './workspaceTrust';
 
 function runGitWithEnv(args: string[], cwd: string, extraEnv: Record<string, string>): Promise<string> {
@@ -1139,10 +1139,7 @@ export interface ReviewCheckpoint {
  * under shared Git `refs/herdr/checkpoints/` remain scoped to their originating worktree.
  */
 export function computeWorktreeScopeId(repoRoot: string): string {
-    let resolved = path.resolve(repoRoot);
-    try {
-        resolved = fs.realpathSync(repoRoot);
-    } catch {}
+    const resolved = safeRealPath(repoRoot);
     return crypto.createHash('sha256').update(resolved).digest('hex').slice(0, 8);
 }
 
@@ -1257,7 +1254,7 @@ export async function createReviewCheckpointWithDetails(
                 const chunkSize = 50;
                 for (let i = 0; i < untrackedFiles.length; i += chunkSize) {
                     const chunk = untrackedFiles.slice(i, i + chunkSize);
-                    await runGitWithEnv(['update-index', '--add', '--', ...chunk], repoRoot, { GIT_INDEX_FILE: tempIndexPath });
+                    await runGitWithEnv(['-c', 'core.autocrlf=false', 'update-index', '--add', '--', ...chunk], repoRoot, { GIT_INDEX_FILE: tempIndexPath });
                 }
                 const treeHash = (await runGitWithEnv(['write-tree'], repoRoot, { GIT_INDEX_FILE: tempIndexPath })).trim();
                 if (!treeHash) {
@@ -1419,7 +1416,7 @@ export async function rollbackReviewCheckpoint(
             const tempIndexPath = path.join(os.tmpdir(), `herdr-restore-idx-${Date.now()}-${Math.random().toString(36).slice(2)}`);
             try {
                 await runGitWithEnv(['read-tree', untrackedRef], repoRoot, { GIT_INDEX_FILE: tempIndexPath });
-                await runGitWithEnv(['checkout-index', '-a', '-f'], repoRoot, { GIT_INDEX_FILE: tempIndexPath });
+                await runGitWithEnv(['-c', 'core.autocrlf=false', 'checkout-index', '-a', '-f'], repoRoot, { GIT_INDEX_FILE: tempIndexPath });
             } finally {
                 try {
                     if (fs.existsSync(tempIndexPath)) {

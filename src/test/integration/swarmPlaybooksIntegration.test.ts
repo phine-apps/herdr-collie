@@ -10,6 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import cp = require('child_process');
 import { runGitCmd } from '../../executors';
+import { safeRealPath } from '../../formatters';
 import { createWorktree, listGitBranches, listGitWorktrees, removeWorktree, resolveWorktreePath } from '../../worktreeManager';
 import {
     buildBestOfNPlan,
@@ -157,7 +158,7 @@ describe('Swarm Playbooks Integration Tests (Real Git Worktrees)', function() {
         const linkedWtDir = resolveWorktreePath(mainRepoDir, 'feat/active-linked-wt', 'sibling');
         await createWorktree(mainRepoDir, 'feat/active-linked-wt', linkedWtDir, 'main');
         createdWorktreeDirs.push(linkedWtDir);
-        const realLinkedWtDir = fs.realpathSync(linkedWtDir);
+        const realLinkedWtDir = safeRealPath(linkedWtDir);
 
         const origExecFile = cp.execFile;
         const origShowQuickPick = mockVscode.window.showQuickPick;
