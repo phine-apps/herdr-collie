@@ -181,24 +181,24 @@ export function execHerdr(
     optionsOrCallback?: ExecHerdrOptions | ExecHerdrCallback,
     callback?: ExecHerdrCallback
 ): void {
-    const env: NodeJS.ProcessEnv = Object.assign({}, process.env);
+    const mergedEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...(typeof optionsOrCallback === 'object' && optionsOrCallback?.env ? optionsOrCallback.env : {})
+    };
     // Remove existing Herdr environment variables to avoid nesting limits
-    delete env['HERDR_WORKSPACE'];
-    delete env['HERDR_PANE_ID'];
-    delete env['HERDR_PANE'];
-    delete env['HERDR_AGENT'];
-    delete env['HERDR_SESSION'];
-    if (process.env['HERDR_CONFIG_PATH']) {
-        env['HERDR_CONFIG_PATH'] = process.env['HERDR_CONFIG_PATH'];
-    }
+    delete mergedEnv['HERDR_WORKSPACE'];
+    delete mergedEnv['HERDR_PANE_ID'];
+    delete mergedEnv['HERDR_PANE'];
+    delete mergedEnv['HERDR_AGENT'];
+    delete mergedEnv['HERDR_SESSION'];
 
-    let options: ExecHerdrOptions = { env };
+    let options: ExecHerdrOptions = { env: mergedEnv };
     let cb: ExecHerdrCallback | undefined = callback;
 
     if (typeof optionsOrCallback === 'function') {
         cb = optionsOrCallback;
     } else if (optionsOrCallback) {
-        options = { ...optionsOrCallback, env: { ...(optionsOrCallback.env || {}), ...env } };
+        options = { ...optionsOrCallback, env: mergedEnv };
     }
 
     if (cb) {

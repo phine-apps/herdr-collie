@@ -1040,6 +1040,53 @@ describe('worktreeManager Unit Tests', () => {
             expect(paneInputCalls).to.equal(0);
         });
 
+        it('startAgentInPane rejects unsafe leading-hyphen paneId, agentName, or agentKind before invoking CLI or socket', async () => {
+            let execCalls = 0;
+            let socketCalls = 0;
+            (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
+                execCalls++;
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                callback?.(null, '', '');
+                return {} as any;
+            };
+            const spySocket: any = {
+                isConnected: true,
+                startAgent: async () => { socketCalls++; },
+                sendAgentPrompt: async () => { socketCalls++; },
+                sendPaneInput: async () => { socketCalls++; }
+            };
+
+            expect(await startAgentInPane({
+                sessionName: 'vscode',
+                paneId: '--help',
+                agentName: 'feat-auth',
+                agentCmd: 'claude',
+                agentKind: 'claude',
+                socketClient: spySocket
+            })).to.deep.equal({ method: 'native', started: false, prompted: false });
+
+            expect(await startAgentInPane({
+                sessionName: 'vscode',
+                paneId: 'w1:p1',
+                agentName: '-evil',
+                agentCmd: 'claude',
+                agentKind: 'claude',
+                socketClient: spySocket
+            })).to.deep.equal({ method: 'native', started: false, prompted: false });
+
+            expect(await startAgentInPane({
+                sessionName: 'vscode',
+                paneId: 'w1:p1',
+                agentName: 'feat-auth',
+                agentCmd: 'claude',
+                agentKind: '--bad',
+                socketClient: spySocket
+            })).to.deep.equal({ method: 'native', started: false, prompted: false });
+
+            expect(execCalls).to.equal(0);
+            expect(socketCalls).to.equal(0);
+        });
+
         it('normalizePrBaseBranch strips remote prefixes, rejects HEAD, and pushAndCreatePullRequestWithGh passes clean base', async () => {
             const { normalizePrBaseBranch, pushAndCreatePullRequestWithGh } = require('../../worktreeManager');
             expect(normalizePrBaseBranch('origin/main')).to.equal('main');

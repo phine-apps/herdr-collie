@@ -4,6 +4,9 @@
  */
 import '../helpers/mockVscode'; // Must be first to install global mock
 import { expect } from 'chai';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import cp = require('child_process');
 import { resetMockState } from '../helpers/mockVscode';
 import {
@@ -95,5 +98,41 @@ describe('gitContext Unit Tests', () => {
         expect(summary.currentBranch).to.equal('trunk');
         expect(summary.logOut).to.include('abc1234 Initial commit on trunk');
         expect(invokedGitArgs.some(a => a[0] === 'log' && String(a[1]).includes('master..HEAD'))).to.be.false;
+    });
+
+    it('resolves repo root directly for directory URIs without stepping outside the repo', async () => {
+        const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-gitctx-dir-'));
+        const repoDir = path.join(tempRoot, 'my-repo');
+        const subDir = path.join(repoDir, 'src');
+        fs.mkdirSync(subDir, { recursive: true });
+
+        const queriedCwds: string[] = [];
+        (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+            const opts = typeof optionsOrCb === 'object' ? optionsOrCb : {};
+            const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+            if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') {
+                queriedCwds.push(opts.cwd);
+                if (opts.cwd === repoDir || opts.cwd === subDir) {
+                    callback?.(null, `${repoDir}\n`, '');
+                } else {
+                    callback?.(new Error('not a git repository'), '', 'fatal: not a git repository');
+                }
+                return {} as any;
+            }
+            callback?.(new Error('unexpected git command'), '', '');
+            return {} as any;
+        };
+
+        try {
+            const rootRes = await resolveGitContextForUri({ scheme: 'file', fsPath: repoDir, path: repoDir } as any);
+            expect(rootRes).to.deep.equal({ cwd: repoDir, targetFile: '' });
+
+            const subRes = await resolveGitContextForUri({ scheme: 'file', fsPath: subDir, path: subDir } as any);
+            expect(subRes).to.deep.equal({ cwd: repoDir, targetFile: 'src' });
+
+            expect(queriedCwds).to.deep.equal([repoDir, subDir]);
+        } finally {
+            fs.rmSync(tempRoot, { recursive: true, force: true });
+        }
     });
 });

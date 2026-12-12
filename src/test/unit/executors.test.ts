@@ -76,6 +76,42 @@ describe('executors Unit Tests', () => {
             });
         });
 
+        it('should allow options.env to override existing process.env values while still stripping nested HERDR_* vars', (done) => {
+            const origCustom = process.env['CUSTOM_OVERRIDE_TEST'];
+            const origConfig = process.env['HERDR_CONFIG_PATH'];
+            const origWs = process.env['HERDR_WORKSPACE'];
+            process.env['CUSTOM_OVERRIDE_TEST'] = 'from-process';
+            process.env['HERDR_CONFIG_PATH'] = '/original/config.toml';
+            process.env['HERDR_WORKSPACE'] = 'nested-ws';
+
+            const customOptions = {
+                env: {
+                    ...process.env,
+                    CUSTOM_OVERRIDE_TEST: 'from-caller',
+                    HERDR_CONFIG_PATH: '/override/config.toml'
+                }
+            };
+
+            execHerdr(['workspace', 'list'], customOptions, (err: any) => {
+                try {
+                    expect(err).to.be.null;
+                    expect(recordedCalls).to.have.lengthOf(1);
+                    const opts = recordedCalls[0].options;
+                    expect(opts.env.CUSTOM_OVERRIDE_TEST).to.equal('from-caller');
+                    expect(opts.env.HERDR_CONFIG_PATH).to.equal('/override/config.toml');
+                    expect(opts.env).to.not.have.property('HERDR_WORKSPACE');
+                    done();
+                } finally {
+                    if (origCustom !== undefined) process.env['CUSTOM_OVERRIDE_TEST'] = origCustom;
+                    else delete process.env['CUSTOM_OVERRIDE_TEST'];
+                    if (origConfig !== undefined) process.env['HERDR_CONFIG_PATH'] = origConfig;
+                    else delete process.env['HERDR_CONFIG_PATH'];
+                    if (origWs !== undefined) process.env['HERDR_WORKSPACE'] = origWs;
+                    else delete process.env['HERDR_WORKSPACE'];
+                }
+            });
+        });
+
         it('should pass strings with shell injection characters safely as literal arguments', (done) => {
             const maliciousPayload = 'test"; $(whoami); `rm -rf /` && echo "pwned';
             execHerdr(['agent', 'prompt', 'agent-1', maliciousPayload], (err: any, stdout: any) => {

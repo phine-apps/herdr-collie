@@ -23,7 +23,7 @@ import {
     normalizeIntegrationTargetForSocket,
     mapAgentCmdToIntegrationTarget
 } from './parsers';
-import { HerdrSocketClient } from './socketClient';
+import { HerdrSocketClient, isSafeCliTargetId } from './socketClient';
 import {
     FailingPrCheckSummary,
     formatCodeFence,
@@ -1324,6 +1324,13 @@ export async function startAgentInPane(options: StartAgentInPaneOptions): Promis
         shellHint
     } = options;
     const trimmedPrompt = prompt ? prompt.trim() : '';
+
+    if (!isSafeCliTargetId(paneId)) {
+        return { method: agentKind ? 'native' : 'fallback', started: false, prompted: false };
+    }
+    if (agentKind && (!isSafeCliTargetId(agentName) || !isSafeCliTargetId(agentKind))) {
+        return { method: 'native', started: false, prompted: false };
+    }
 
     if (agentKind) {
         let nativeStarted = false;

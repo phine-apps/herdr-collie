@@ -133,11 +133,17 @@ function tryRealpath(targetPath: string): string {
  */
 export function computeGitRelativePath(repoRoot: string, filePath: string): string {
     const rel = path.relative(repoRoot, filePath).replace(/\\/g, '/');
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    if (rel === '') {
+        return '';
+    }
+    if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
         return rel;
     }
     const realRel = path.relative(tryRealpath(repoRoot), tryRealpath(filePath)).replace(/\\/g, '/');
-    if (realRel && !realRel.startsWith('..') && !path.isAbsolute(realRel)) {
+    if (realRel === '') {
+        return '';
+    }
+    if (!realRel.startsWith('..') && !path.isAbsolute(realRel)) {
         return realRel;
     }
     return filePath;
@@ -157,7 +163,16 @@ export async function resolveGitContextForUri(
     let cwd: string | undefined;
     if (contextUri?.scheme === 'file' && contextUri.fsPath) {
         try {
-            const repoRoot = await getRepoRoot(path.dirname(contextUri.fsPath));
+            let searchDir = path.dirname(contextUri.fsPath);
+            try {
+                const stat = await fs.promises.stat(contextUri.fsPath);
+                if (stat.isDirectory()) {
+                    searchDir = contextUri.fsPath;
+                }
+            } catch {
+                // Path may not exist on disk (e.g. deleted file in SCM); fall back to parent dir
+            }
+            const repoRoot = await getRepoRoot(searchDir);
             if (repoRoot) {
                 cwd = repoRoot;
             }

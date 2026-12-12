@@ -127,7 +127,7 @@ export function formatDiagnosticPrompt(
     const lang = detectLanguage(fileRelPath);
     const codeVal = typeof diagnostic.code === 'object' && diagnostic.code !== null ? diagnostic.code.value : diagnostic.code;
     const sourceInfo = [diagnostic.source, codeVal].filter(Boolean).join(' / ');
-    const sourceLine = sourceInfo ? `- **Source / Code:** \`${sourceInfo}\`\n` : '';
+    const sourceLine = sourceInfo ? `- **Source / Code:** \`${sourceInfo}\`` : undefined;
     
     let severityStr = 'Error';
     if (typeof diagnostic.severity === 'number') {
@@ -146,14 +146,14 @@ export function formatDiagnosticPrompt(
         `Please fix the following issue detected in \`${fileRelPath}\` (Line ${line}):`,
         '',
         `- **Severity:** ${severityStr}`,
-        sourceLine.trim(),
+        sourceLine,
         `- **Message:** ${diagnostic.message}`,
         '',
         '**Surrounding Code:**',
         formatCodeFence(codeSnippet, lang),
         '',
         `Please analyze this error and implement the fix directly in \`${fileRelPath}\`.`
-    ].filter(line => line !== undefined && line !== '').join('\n');
+    ].filter((entry): entry is string => entry !== undefined).join('\n');
 }
 
 export interface DiagnosticPromptInput {
