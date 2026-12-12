@@ -906,4 +906,96 @@ describe('herdrBridge Unit Tests', () => {
             fs.rmSync(tempRoot, { recursive: true, force: true });
         }
     });
+
+    it('aborts openOrAttachTerminal cleanly when disposed during async focus, checkHerdrRunning, or ensureServerRunning', async () => {
+        // 1. Disposed while awaiting ensureServerRunning in new-terminal branch
+        let createdCount = 0;
+        let attachedCount = 0;
+        let releaseServer!: (v: boolean) => void;
+        (mockVscode.window as any).terminals = [];
+        (mockVscode.window as any).createTerminal = () => {
+            createdCount++;
+            return {
+                name: 'Herdr (vscode)',
+                exitStatus: undefined,
+                processId: Promise.resolve(undefined),
+                sendText: () => {},
+                show: () => {},
+                dispose: () => {}
+            };
+        };
+
+        const bridgeNew = createTerminalBridge(
+            () => { attachedCount++; },
+            { ensureServerRunning: () => new Promise<boolean>((resolve) => { releaseServer = resolve; }) }
+        );
+        const newPromise = bridgeNew.openOrAttachTerminal('', false, 'vscode', 'vscode');
+        await new Promise(resolve => setTimeout(resolve, 10));
+        bridgeNew.dispose();
+        releaseServer(true);
+        const newResult = await newPromise;
+        expect(newResult).to.be.false;
+        expect(createdCount).to.equal(0);
+        expect(attachedCount).to.equal(0);
+
+        // 2. Disposed while awaiting checkHerdrRunning in existing-terminal branch
+        let showCalls = 0;
+        let sentCalls = 0;
+        let releaseCheck!: (v: boolean) => void;
+        const existingTerminal: any = {
+            name: 'Herdr (vscode)',
+            exitStatus: undefined,
+            processId: Promise.resolve(undefined),
+            sendText: () => { sentCalls++; },
+            show: () => { showCalls++; },
+            dispose: () => {}
+        };
+        (mockVscode.window as any).terminals = [existingTerminal];
+
+        const bridgeExisting = createTerminalBridge(
+            () => { attachedCount++; },
+            {
+                ensureServerRunning: async () => true,
+                isHerdrRunning: () => new Promise<boolean>((resolve) => { releaseCheck = resolve; })
+            }
+        );
+        const existingPromise = bridgeExisting.openOrAttachTerminal('', false, 'vscode', 'vscode');
+        await new Promise(resolve => setTimeout(resolve, 10));
+        bridgeExisting.dispose();
+        releaseCheck(true);
+        const existingResult = await existingPromise;
+        expect(existingResult).to.be.false;
+        expect(showCalls).to.equal(0);
+        expect(sentCalls).to.equal(0);
+        expect(attachedCount).to.equal(0);
+
+        // 3. Disposed while awaiting execHerdr focus call
+        let releaseFocus!: () => void;
+        let serverCalledAfterFocus = 0;
+        (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+            execFileCalls.push(args);
+            const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+            releaseFocus = () => callback?.(null, '', '');
+            return {} as any;
+        };
+        (mockVscode.window as any).terminals = [];
+        const bridgeFocus = createTerminalBridge(
+            () => { attachedCount++; },
+            {
+                ensureServerRunning: async () => {
+                    serverCalledAfterFocus++;
+                    return true;
+                }
+            }
+        );
+        const focusPromise = bridgeFocus.openOrAttachTerminal('w1:p1', true, 'claude', 'vscode', 'w1');
+        await new Promise(resolve => setTimeout(resolve, 10));
+        bridgeFocus.dispose();
+        releaseFocus();
+        const focusResult = await focusPromise;
+        expect(focusResult).to.be.false;
+        expect(serverCalledAfterFocus).to.equal(0);
+        expect(createdCount).to.equal(0);
+        expect(attachedCount).to.equal(0);
+    });
 });

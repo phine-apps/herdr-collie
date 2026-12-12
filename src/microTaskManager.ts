@@ -421,11 +421,22 @@ export async function sendPromptToAgent(
 
     return new Promise<boolean>((resolve) => {
         const sessionArgs = sessionName ? ['--session', sessionName] : [];
-        execHerdr([...sessionArgs, 'agent', 'prompt', '--', agentId, prompt], { cwd }, (err) => {
+        execHerdr([...sessionArgs, 'agent', 'prompt', '--', agentId, prompt], { cwd }, (err, _stdout, stderr) => {
             if (err) {
-                // If agent prompt fails with agent_not_found, try pane send-text
+                const errText = `${err.message || ''} ${stderr || ''}`;
+                if (!errText.includes('agent_not_found')) {
+                    resolve(false);
+                    return;
+                }
+                // If agent prompt fails with agent_not_found, fall back to pane send-text + enter
                 execHerdr([...sessionArgs, 'pane', 'send-text', '--', agentId, prompt], { cwd }, (fbErr) => {
-                    resolve(!fbErr);
+                    if (fbErr) {
+                        resolve(false);
+                        return;
+                    }
+                    execHerdr([...sessionArgs, 'pane', 'send-keys', '--', agentId, 'enter'], { cwd }, (keyErr) => {
+                        resolve(!keyErr);
+                    });
                 });
             } else {
                 resolve(true);
