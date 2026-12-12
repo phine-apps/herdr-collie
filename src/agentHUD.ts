@@ -1630,6 +1630,8 @@ export class AgentHUD implements vscode.Disposable {
                     if (sent) {
                         vscode.window.showInformationMessage(l10n.t("Prompt sent to '{0}'", targetAgent.name));
                         this.refresh();
+                    } else {
+                        vscode.window.showErrorMessage(l10n.t("Failed to send input to '{0}'.", targetAgent.name));
                     }
                 }
             } else if (tooltip === acknowledgeTooltip) {

@@ -397,6 +397,13 @@ export class WorktreeConflictRadar implements vscode.FileDecorationProvider, vsc
         return config.get<boolean>('worktree.conflictRadar', true);
     }
 
+    private toConflictMapKey(relPath: string): string {
+        const normalized = normalizeRepoRelativePath(relPath);
+        return (process.platform === 'win32' || process.platform === 'darwin')
+            ? normalized.toLowerCase()
+            : normalized;
+    }
+
     public getLatestResult(): ConflictScanResult | null {
         return this.latestResult;
     }
@@ -409,7 +416,7 @@ export class WorktreeConflictRadar implements vscode.FileDecorationProvider, vsc
         const resolvedTarget = safeRealPath(targetPath);
         for (const resolvedRoot of this.resolvedWorktreeRoots) {
             if (!resolvedRoot || !isSameOrSubPath(resolvedTarget, resolvedRoot)) continue;
-            const rel = normalizeRepoRelativePath(path.relative(resolvedRoot, resolvedTarget));
+            const rel = this.toConflictMapKey(path.relative(resolvedRoot, resolvedTarget));
             const match = this.conflictsByRelPath.get(rel);
             if (match) return match;
         }
@@ -516,7 +523,7 @@ export class WorktreeConflictRadar implements vscode.FileDecorationProvider, vsc
         );
         this.conflictsByRelPath.clear();
         for (const c of result.conflicts) {
-            this.conflictsByRelPath.set(normalizeRepoRelativePath(c.filePath), c);
+            this.conflictsByRelPath.set(this.toConflictMapKey(c.filePath), c);
         }
 
         this.updateStatusBar(result);

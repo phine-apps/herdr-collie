@@ -480,7 +480,7 @@ export function registerWorktreeCommands(context: vscode.ExtensionContext, ctx: 
         if (actionPick.action === 'merge') {
             await vscode.commands.executeCommand(
                 'herdr-collie.mergeWorktree',
-                item || ({ cwd: worktreePath, branchName } as HerdrWorkspaceTreeItem)
+                { ...(item ?? {}), cwd: worktreePath, branchName } as HerdrWorkspaceTreeItem
             );
             return;
         }

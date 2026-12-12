@@ -17,7 +17,8 @@ import {
     HerdrQuickFixProvider,
     HerdrCodeLensProvider,
     MicroTaskAgentOption,
-    promptAndDispatchTask
+    promptAndDispatchTask,
+    handleContextTaskDispatch
 } from '../../microTaskManager';
 import { mockState, resetMockState, mockVscode, MockRange, MockPosition } from '../helpers/mockVscode';
 
@@ -499,6 +500,50 @@ describe('microTaskManager Unit Tests', () => {
             expect(sentTarget).to.equal('agent-1');
             expect(sentPrompt).to.equal('Please fix this test');
             expect(mockState.lastInformationMessage?.message).to.include("Dispatched task to 'claude-1'");
+        });
+
+        it('passes preferredCwd derived from active editor file in handleContextTaskDispatch so matching worktree agent is prioritized', async () => {
+            const origShowQuickPick = mockVscode.window.showQuickPick;
+            let capturedQuickPickItems: any[] = [];
+            mockVscode.window.showQuickPick = async (items: any) => {
+                capturedQuickPickItems = await Promise.resolve(items);
+                return undefined; // Cancel after inspecting ordering
+            };
+
+            const fakeSocket: any = {
+                isConnected: true,
+                getSnapshot: async () => ({
+                    workspaces: [
+                        { workspace_id: 'w-main', label: 'main', cwd: '/repos/app' },
+                        { workspace_id: 'w-wt', label: 'feat-a', cwd: '/repos/app-wt-a' }
+                    ],
+                    agents: [
+                        { pane_id: 'w-main:p1', name: 'main-agent', status: 'idle', workspace_id: 'w-main' },
+                        { pane_id: 'w-wt:p1', name: 'wt-agent', status: 'idle', workspace_id: 'w-wt' }
+                    ]
+                })
+            };
+
+            const fakeEditor: any = {
+                document: {
+                    uri: { scheme: 'file', fsPath: '/repos/app-wt-a/src/index.ts', path: '/repos/app-wt-a/src/index.ts' },
+                    lineCount: 1,
+                    getText: () => '// TODO: implement feature',
+                    lineAt: () => ({ text: '// TODO: implement feature' })
+                },
+                selection: {
+                    isEmpty: true,
+                    active: { line: 0, character: 0 }
+                }
+            };
+
+            try {
+                await handleContextTaskDispatch(fakeEditor, { socketClient: fakeSocket, sessionName: 'default' });
+                expect(capturedQuickPickItems).to.have.lengthOf(2);
+                expect(capturedQuickPickItems[0].agent.id).to.equal('w-wt:p1');
+            } finally {
+                mockVscode.window.showQuickPick = origShowQuickPick;
+            }
         });
     });
 });

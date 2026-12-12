@@ -285,14 +285,18 @@ export function sortAgentsForDispatch(
         other: 3
     };
     const resolvedPreferred = preferredCwd ? safeRealPath(preferredCwd) : undefined;
-    const isPreferred = (agent: MicroTaskAgentOption): number => {
-        if (!resolvedPreferred || !agent.cwd) return 1;
-        return isSameOrSubPath(safeRealPath(agent.cwd), resolvedPreferred) ? 0 : 1;
+    const matchSpecificity = (agent: MicroTaskAgentOption): number => {
+        if (!resolvedPreferred || !agent.cwd) return -1;
+        const agentReal = safeRealPath(agent.cwd);
+        if (isSameOrSubPath(agentReal, resolvedPreferred) || isSameOrSubPath(resolvedPreferred, agentReal)) {
+            return agentReal.length;
+        }
+        return -1;
     };
 
     return [...agents].sort((a, b) => {
-        const prefDiff = isPreferred(a) - isPreferred(b);
-        if (prefDiff !== 0) return prefDiff;
+        const specDiff = matchSpecificity(b) - matchSpecificity(a);
+        if (specDiff !== 0) return specDiff;
         const diff = (priorityWeight[a.statusType] ?? 3) - (priorityWeight[b.statusType] ?? 3);
         if (diff !== 0) return diff;
         return a.name.localeCompare(b.name);
@@ -654,9 +658,15 @@ export class HerdrCodeLensProvider implements vscode.CodeLensProvider, vscode.Di
  */
 export async function handleContextTaskDispatch(
     editor: vscode.TextEditor,
-    options?: { socketClient?: HerdrSocketClient; sessionName?: string }
+    options?: { socketClient?: HerdrSocketClient; sessionName?: string; preferredCwd?: string }
 ): Promise<void> {
     const doc = editor.document;
+    const docCwd = doc.uri?.scheme === 'file' && doc.uri.fsPath
+        ? path.dirname(doc.uri.fsPath)
+        : undefined;
+    const dispatchOptions = docCwd && !options?.preferredCwd
+        ? { ...options, preferredCwd: docCwd }
+        : options;
     const fileRelPath = (typeof vscode.workspace.asRelativePath === 'function' ? vscode.workspace.asRelativePath(doc.uri) : '') || doc.uri.fsPath || doc.uri.path || 'file';
     const lineNum = editor.selection.active.line + 1;
     const activeLineText = doc.lineAt(editor.selection.active.line).text;
@@ -671,7 +681,7 @@ export async function handleContextTaskDispatch(
         const primaryDiag = diags[0];
         const snippet = extractSnippet(doc.getText(), Math.max(1, lineNum - 5), Math.min(doc.lineCount, lineNum + 5));
         const prompt = formatDiagnosticPrompt(fileRelPath, lineNum, primaryDiag, snippet);
-        await promptAndDispatchTask(prompt, l10n.t('Fix Diagnostic in {0}', path.basename(fileRelPath)), options);
+        await promptAndDispatchTask(prompt, l10n.t('Fix Diagnostic in {0}', path.basename(fileRelPath)), dispatchOptions);
         return;
     }
 
@@ -680,7 +690,7 @@ export async function handleContextTaskDispatch(
     if (todoMatch) {
         const snippet = extractSnippet(doc.getText(), Math.max(1, lineNum - 6), Math.min(doc.lineCount, lineNum + 8));
         const prompt = formatTodoPrompt(fileRelPath, todoMatch.type, todoMatch.text, lineNum, snippet);
-        await promptAndDispatchTask(prompt, l10n.t('Complete {0} in {1}', todoMatch.type, path.basename(fileRelPath)), options);
+        await promptAndDispatchTask(prompt, l10n.t('Complete {0} in {1}', todoMatch.type, path.basename(fileRelPath)), dispatchOptions);
         return;
     }
 
@@ -689,7 +699,7 @@ export async function handleContextTaskDispatch(
     if (testMatch) {
         const snippet = extractSnippet(doc.getText(), Math.max(1, lineNum - 2), Math.min(doc.lineCount, lineNum + 20));
         const prompt = formatTestPrompt(fileRelPath, testMatch.testName, lineNum, snippet, 'fix');
-        await promptAndDispatchTask(prompt, l10n.t('Fix Test "{0}"', testMatch.testName), options);
+        await promptAndDispatchTask(prompt, l10n.t('Fix Test "{0}"', testMatch.testName), dispatchOptions);
         return;
     }
 
@@ -738,5 +748,5 @@ export async function handleContextTaskDispatch(
     }
 
     const prompt = formatContextTaskPrompt(fileRelPath, lineNum, instruction, snippet);
-    await promptAndDispatchTask(prompt, l10n.t('Dispatch Task: {0}', path.basename(fileRelPath)), options);
+    await promptAndDispatchTask(prompt, l10n.t('Dispatch Task: {0}', path.basename(fileRelPath)), dispatchOptions);
 }

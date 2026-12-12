@@ -705,4 +705,49 @@ describe('herdrBridge Unit Tests', () => {
             bridgeRecheck.dispose();
         }
     });
+
+    it('reuses a live Herdr terminal even when an exited terminal with the same name precedes it', async () => {
+        let deadDisposed = false;
+        let liveShown = false;
+        let createdCount = 0;
+
+        const deadTerminal: any = {
+            name: 'Herdr (vscode)',
+            exitStatus: { code: 0 },
+            processId: Promise.resolve(undefined),
+            sendText: () => {},
+            show: () => {},
+            dispose: () => { deadDisposed = true; }
+        };
+        const liveTerminal: any = {
+            name: 'Herdr (vscode)',
+            exitStatus: undefined,
+            processId: Promise.resolve(undefined),
+            sendText: () => {},
+            show: () => { liveShown = true; },
+            dispose: () => {}
+        };
+
+        (mockVscode.window as any).terminals = [deadTerminal, liveTerminal];
+        const origCreateTerminal = (mockVscode.window as any).createTerminal;
+        (mockVscode.window as any).createTerminal = ((...args: any[]) => {
+            createdCount++;
+            return origCreateTerminal?.apply(mockVscode.window, args as any);
+        }) as any;
+
+        const bridge = createTerminalBridge(() => {}, {
+            ensureServerRunning: async () => true,
+            isHerdrRunning: async () => true
+        });
+        try {
+            const ok = await bridge.openOrAttachTerminal('ws-1', false, 'my-ws', 'vscode', 'ws-1');
+            expect(ok).to.be.true;
+            expect(deadDisposed).to.be.true;
+            expect(liveShown).to.be.true;
+            expect(createdCount).to.equal(0);
+        } finally {
+            (mockVscode.window as any).createTerminal = origCreateTerminal;
+            bridge.dispose();
+        }
+    });
 });

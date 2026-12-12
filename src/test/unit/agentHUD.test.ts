@@ -2457,4 +2457,64 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
             }
         });
     });
+
+    describe('showHUDQuickPick prompt failure notification', () => {
+        it('shows an error message when sending a prompt from the HUD QuickPick fails', async () => {
+            const { EventEmitter } = require('events');
+            const client: any = new EventEmitter();
+            client.isConnected = true;
+            client.getSnapshot = async () => ({
+                workspaces: [{ workspace_id: 'w1', label: 'repo', cwd: '/repo', focused: true }],
+                agents: [{ pane_id: 'w1:p1', name: 'claude', agent_status: 'idle', workspace_id: 'w1' }]
+            });
+
+            const origShowInputBox = mockVscode.window.showInputBox;
+            const origCreateQuickPick = mockVscode.window.createQuickPick;
+            const hud = new AgentHUD(client as unknown as HerdrSocketClient, () => 'vscode');
+            (hud as any).sendPromptToAgent = async () => false;
+
+            let triggerBtnHandler: ((e: any) => Promise<void>) | undefined;
+            let capturedItems: any[] = [];
+            mockVscode.window.createQuickPick = (() => {
+                const qp: any = {
+                    title: '',
+                    placeholder: '',
+                    _items: [] as any[],
+                    get items() { return this._items; },
+                    set items(v: any[]) { this._items = v; capturedItems = v; },
+                    selectedItems: [],
+                    onDidTriggerItemButton: (cb: any) => { triggerBtnHandler = cb; return { dispose: () => {} }; },
+                    onDidAccept: () => ({ dispose: () => {} }),
+                    onDidHide: () => ({ dispose: () => {} }),
+                    show: () => {},
+                    hide: () => {},
+                    dispose: () => {}
+                };
+                return qp;
+            }) as any;
+            mockVscode.window.showInputBox = async () => 'run tests';
+
+            const origShowErrorMessage = mockVscode.window.showErrorMessage;
+            const errorMessages: string[] = [];
+            mockVscode.window.showErrorMessage = (async (msg: string) => {
+                errorMessages.push(msg);
+                return undefined;
+            }) as any;
+
+            try {
+                await hud.showHUDQuickPick();
+                expect(capturedItems).to.have.lengthOf(1);
+                const sendPromptBtn = capturedItems[0].buttons.find((b: any) => String(b.tooltip).includes('Send Prompt'));
+                expect(sendPromptBtn).to.not.be.undefined;
+
+                await triggerBtnHandler!({ item: capturedItems[0], button: sendPromptBtn });
+                expect(errorMessages.some(m => m.includes("Failed to send input to 'claude'"))).to.be.true;
+            } finally {
+                mockVscode.window.showErrorMessage = origShowErrorMessage;
+                mockVscode.window.showInputBox = origShowInputBox;
+                mockVscode.window.createQuickPick = origCreateQuickPick;
+                hud.dispose();
+            }
+        });
+    });
 });
