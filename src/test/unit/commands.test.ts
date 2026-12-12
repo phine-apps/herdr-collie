@@ -64,7 +64,9 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
         fs.writeFileSync(path.join(repoDir, 'README.md'), '# Repo\n', 'utf8');
         await runGitCmd(['add', 'README.md'], repoDir);
         await runGitCmd(['commit', '-m', 'Initial commit'], repoDir);
-        return fs.realpathSync(repoDir);
+        return typeof fs.realpathSync.native === 'function'
+            ? fs.realpathSync.native(repoDir)
+            : fs.realpathSync(repoDir);
     };
 
     const createMockCommandContext = (overrides?: Partial<CommandContext>): CommandContext => ({
@@ -355,7 +357,9 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
         const wtPath = resolveWorktreePath(mainRepoDir, 'feat/sub-cwd-remove', 'sibling');
         tempDirs.push(wtPath);
         await createWorktree(mainRepoDir, 'feat/sub-cwd-remove', wtPath, 'main');
-        const expectedResolvedWt = fs.realpathSync(wtPath);
+        const expectedResolvedWt = typeof fs.realpathSync.native === 'function'
+            ? fs.realpathSync.native(wtPath)
+            : fs.realpathSync(wtPath);
 
         const nestedSubdir = path.join(wtPath, 'packages', 'sub');
         fs.mkdirSync(nestedSubdir, { recursive: true });

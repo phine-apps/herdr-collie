@@ -503,7 +503,7 @@ describe('reviewManager Unit Tests', () => {
             const uri = vscodeMock.Uri.file(path.join(wtRoot, 'src', 'auth.ts'));
 
             const added = controller.addCommentFromEditor(uri, 12, 15, 'Add rate limit', 'login()', wtRoot);
-            expect(added.filePath).to.equal(path.join('src', 'auth.ts'));
+            expect(added.filePath).to.equal('src/auth.ts');
             controller.dispose();
         });
     });

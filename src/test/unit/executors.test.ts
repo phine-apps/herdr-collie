@@ -3,6 +3,7 @@
  * Licensed under the MIT License.
  */
 import { expect } from 'chai';
+import * as path from 'path';
 import cp = require('child_process');
 import { execHerdr, runGitCmd, getSessionSocketPath, ensureSessionServerRunning, setPreServerStartHook, isCommandAvailable, isProcessDescendantRunning } from '../../executors';
 
@@ -257,7 +258,7 @@ describe('executors Unit Tests', () => {
         });
 
         it('resolves custom session socket path', () => {
-            expect(getSessionSocketPath('vscode')).to.include('sessions/vscode/herdr.sock');
+            expect(getSessionSocketPath('vscode')).to.include(path.join('sessions', 'vscode', 'herdr.sock'));
         });
     });
 
@@ -290,6 +291,19 @@ describe('executors Unit Tests', () => {
     });
 
     describe('isProcessDescendantRunning', () => {
+        let origPlatformDesc: PropertyDescriptor | undefined;
+
+        beforeEach(() => {
+            origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+            Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' });
+        });
+
+        afterEach(() => {
+            if (origPlatformDesc) {
+                Object.defineProperty(process, 'platform', origPlatformDesc);
+            }
+        });
+
         it('returns false for invalid rootPid or empty process name', async () => {
             expect(await isProcessDescendantRunning(0, 'herdr')).to.be.false;
             expect(await isProcessDescendantRunning(-1, 'herdr')).to.be.false;
