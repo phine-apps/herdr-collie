@@ -15,6 +15,7 @@ import {
     createReviewCheckpoint,
     createReviewCheckpointWithDetails,
     rollbackReviewCheckpoint,
+    deleteReviewCheckpoint,
     listReviewCheckpoints
 } from '../reviewManager';
 import {
@@ -233,10 +234,26 @@ export function registerReviewCommands(context: vscode.ExtensionContext, ctx: Co
             vscode.window.showWarningMessage(l10n.t('The current workspace is not a Git repository.'));
             return;
         }
-        const { checkpoint, error } = await createReviewCheckpointWithDetails(repoRoot);
+        const labelInput = await vscode.window.showInputBox({
+            title: l10n.t('Create Review Checkpoint'),
+            prompt: l10n.t('Enter an optional checkpoint name (letters, numbers, -, _). Leave empty for default.'),
+            placeHolder: l10n.t('e.g. before-refactor, auth-v1 (default: pre-review)'),
+            validateInput: (val) => {
+                const trimmed = val.trim();
+                if (!trimmed) return null;
+                if (!/^[a-zA-Z0-9_-]+$/.test(trimmed)) {
+                    return l10n.t('Checkpoint name can only contain letters, numbers, hyphens (-), and underscores (_).');
+                }
+                return null;
+            }
+        });
+        if (labelInput === undefined) return;
+        const label = labelInput.trim() || 'pre-review';
+
+        const { checkpoint, error } = await createReviewCheckpointWithDetails(repoRoot, label);
         if (checkpoint) {
             ctx.reviewChangesProvider.setBaseCheckpoint(checkpoint);
-            vscode.window.showInformationMessage(l10n.t('Created review checkpoint: {0}', checkpoint.id));
+            vscode.window.showInformationMessage(l10n.t('Created review checkpoint: {0}', checkpoint.description || checkpoint.id));
         } else {
             vscode.window.showErrorMessage(l10n.t('Failed to create review checkpoint: {0}', error || l10n.t('Unknown Git error')));
         }
@@ -254,33 +271,77 @@ export function registerReviewCommands(context: vscode.ExtensionContext, ctx: Co
             vscode.window.showInformationMessage(l10n.t('No checkpoints found for this repository'));
             return;
         }
-        const items = checkpoints.map(c => ({
-            label: `$(bookmark) ${c.id}`,
-            description: new Date(c.timestamp).toLocaleString(),
-            detail: c.hash.slice(0, 8),
-            checkpoint: c
-        }));
-        const picked = await vscode.window.showQuickPick(items, {
-            placeHolder: l10n.t('Select checkpoint to rollback to:')
+        type CheckpointQuickPickItem = vscode.QuickPickItem & { checkpoint: ReviewCheckpoint };
+        const items: CheckpointQuickPickItem[] = checkpoints.map(c => {
+            const displayName = c.description || c.id;
+            return {
+                label: `$(bookmark) ${displayName}`,
+                description: new Date(c.timestamp).toLocaleString(),
+                detail: `${c.hash.slice(0, 8)} • ${c.id}`,
+                checkpoint: c,
+                buttons: [{
+                    iconPath: new vscode.ThemeIcon('trash'),
+                    tooltip: l10n.t('Delete checkpoint "{0}"', displayName)
+                }]
+            };
         });
-        if (!picked) return;
 
-        const confirm = await vscode.window.showWarningMessage(
-            l10n.t("Are you sure you want to rollback '{0}' to checkpoint '{1}'? Any uncommitted changes will be lost.", path.basename(repoRoot), picked.checkpoint.id),
-            { modal: true },
-            l10n.t('Rollback'),
-            l10n.t('Cancel')
-        );
-        if (confirm !== l10n.t('Rollback')) return;
+        const qp = vscode.window.createQuickPick<CheckpointQuickPickItem>();
+        qp.items = items;
+        qp.placeholder = l10n.t('Select checkpoint to rollback to:');
 
-        const success = await rollbackReviewCheckpoint(repoRoot, `refs/herdr/checkpoints/${picked.checkpoint.id}`);
-        if (success) {
-            ctx.reviewChangesProvider.setBaseCheckpoint(null);
-            vscode.window.showInformationMessage(l10n.t('Rolled back to checkpoint: {0}', picked.checkpoint.id));
-            ctx.reviewChangesProvider.refresh();
-        } else {
-            vscode.window.showErrorMessage(l10n.t('Failed to rollback to checkpoint: {0}', picked.checkpoint.id));
-        }
+        qp.onDidTriggerItemButton(async (e) => {
+            qp.hide();
+            const targetCp = e.item.checkpoint;
+            const displayName = targetCp.description || targetCp.id;
+            const deleteBtn = l10n.t('Delete');
+            const confirmDelete = await vscode.window.showWarningMessage(
+                l10n.t("Are you sure you want to delete checkpoint '{0}'?", displayName),
+                { modal: true },
+                deleteBtn
+            );
+            if (confirmDelete !== deleteBtn) return;
+
+            const deleted = await deleteReviewCheckpoint(repoRoot, targetCp.id);
+            if (deleted) {
+                if (ctx.reviewChangesProvider.getBaseCheckpoint()?.id === targetCp.id) {
+                    ctx.reviewChangesProvider.setBaseCheckpoint(null);
+                }
+                vscode.window.showInformationMessage(l10n.t('Deleted checkpoint: {0}', displayName));
+            } else {
+                vscode.window.showErrorMessage(l10n.t('Failed to delete checkpoint: {0}', displayName));
+            }
+        });
+
+        qp.onDidAccept(async () => {
+            const picked = qp.selectedItems[0];
+            qp.hide();
+            if (!picked) return;
+
+            const displayName = picked.checkpoint.description || picked.checkpoint.id;
+            const rollbackBtn = l10n.t('Rollback');
+            const confirm = await vscode.window.showWarningMessage(
+                l10n.t("Are you sure you want to rollback '{0}' to checkpoint '{1}'? Any uncommitted changes will be lost.", path.basename(repoRoot), displayName),
+                { modal: true },
+                rollbackBtn
+            );
+            if (confirm !== rollbackBtn) return;
+
+            const success = await rollbackReviewCheckpoint(repoRoot, `refs/herdr/checkpoints/${picked.checkpoint.id}`);
+            if (success) {
+                ctx.reviewChangesProvider.setBaseCheckpoint(null);
+                vscode.window.showInformationMessage(l10n.t('Rolled back to checkpoint: {0}', displayName));
+                ctx.reviewChangesProvider.refresh();
+            } else {
+                vscode.window.showErrorMessage(l10n.t('Failed to rollback to checkpoint: {0}', displayName));
+            }
+        });
+
+        qp.onDidHide(() => {
+            qp.dispose();
+        });
+
+        qp.show();
     });
 
     const selectReviewTargetDisposable = vscode.commands.registerCommand('herdr-collie.selectReviewTarget', async () => {

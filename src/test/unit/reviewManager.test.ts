@@ -19,6 +19,8 @@ import {
     parseGitDiffNameStatus,
     validateCheckpointRef,
     listReviewCheckpoints,
+    deleteReviewCheckpoint,
+    computeWorktreeScopeId,
     cleanDiffCache,
     getDiffCacheDir,
     buildReviewChangeTree,
@@ -536,6 +538,62 @@ describe('reviewManager Unit Tests', () => {
                     timestamp: 1650000000000,
                     description: 'custom_named_ref'
                 });
+            } finally {
+                (cp as any).execFile = origExecFile;
+            }
+        });
+    });
+
+    describe('deleteReviewCheckpoint', () => {
+        it('deletes both main checkpoint ref and companion untracked ref when checkpoint exists', async () => {
+            const origExecFile = cp.execFile;
+            const calls: string[][] = [];
+            const repoRoot = '/tmp/fake-repo';
+            const scopeId = computeWorktreeScopeId(repoRoot);
+            const cpId = `checkpoint_1700000000123_wt_${scopeId}_pre-review`;
+
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                calls.push(args);
+                if (args[0] === 'rev-parse') {
+                    callback?.(null, 'aaaaaaa1\n', '');
+                } else {
+                    callback?.(null, '', '');
+                }
+                return {} as any;
+            };
+
+            try {
+                const ok = await deleteReviewCheckpoint(repoRoot, cpId);
+                expect(ok).to.be.true;
+                expect(calls).to.deep.equal([
+                    ['rev-parse', '--verify', '--quiet', `refs/herdr/checkpoints/${cpId}`],
+                    ['update-ref', '-d', `refs/herdr/checkpoints/${cpId}`],
+                    ['update-ref', '-d', `refs/herdr/checkpoint-untracked/${cpId}`]
+                ]);
+            } finally {
+                (cp as any).execFile = origExecFile;
+            }
+        });
+
+        it('rejects invalid refs, nested paths, and checkpoints scoped to a different worktree', async () => {
+            expect(await deleteReviewCheckpoint('/tmp/fake-repo', '--force')).to.be.false;
+            expect(await deleteReviewCheckpoint('/tmp/fake-repo', '../heads/main')).to.be.false;
+            expect(await deleteReviewCheckpoint('/tmp/fake-repo', 'heads/main')).to.be.false;
+            expect(await deleteReviewCheckpoint('/tmp/fake-repo', 'checkpoint_1700000000123_wt_00000000_pre-review')).to.be.false;
+        });
+
+        it('returns false when checkpoint ref does not exist', async () => {
+            const origExecFile = cp.execFile;
+            (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                callback?.(new Error('not found'), '', '');
+                return {} as any;
+            };
+
+            try {
+                const ok = await deleteReviewCheckpoint('/tmp/fake-repo', 'custom_missing_cp');
+                expect(ok).to.be.false;
             } finally {
                 (cp as any).execFile = origExecFile;
             }
