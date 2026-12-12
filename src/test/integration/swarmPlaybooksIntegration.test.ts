@@ -206,7 +206,13 @@ describe('Swarm Playbooks Integration Tests (Real Git Worktrees)', function() {
             const fakeSocket: any = {
                 isConnected: true,
                 listIntegrations: async () => [],
-                getSnapshot: async () => ({ agents: [] }),
+                getSnapshot: async () => ({
+                    agents: [],
+                    panes: [
+                        { pane_id: 'w-linked:p1', workspace_id: 'w-linked', command: 'pwsh' },
+                        { pane_id: 'w-linked:p2', workspace_id: 'w-linked', command: 'pwsh' }
+                    ]
+                }),
                 createWorkspace: async (opts: any) => {
                     createdWorkspaces.push({ cwd: opts.cwd, label: opts.label });
                     return {
