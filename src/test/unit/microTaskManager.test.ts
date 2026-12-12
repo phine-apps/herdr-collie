@@ -18,6 +18,7 @@ import {
     HerdrQuickFixProvider,
     HerdrCodeLensProvider,
     MicroTaskAgentOption,
+    getAvailableAgents,
     promptAndDispatchTask,
     handleContextTaskDispatch,
     sendPromptToAgent
@@ -342,6 +343,49 @@ describe('microTaskManager Unit Tests', () => {
 
             const sorted = sortAgentsForDispatch(agents, '/repo/.worktrees/feat-a');
             expect(sorted.map(a => a.id)).to.deep.equal(['2', '1']);
+        });
+
+        it('ranks exact preferredCwd match ahead of nested .worktrees descendants', () => {
+            const agents: MicroTaskAgentOption[] = [
+                { id: 'wt', name: 'worktree-agent', status: 'idle', statusType: 'idle', cwd: '/repo/.worktrees/feat-a' },
+                { id: 'main', name: 'main-agent', status: 'working', statusType: 'working', cwd: '/repo' }
+            ];
+
+            const sorted = sortAgentsForDispatch(agents, '/repo');
+            expect(sorted.map(a => a.id)).to.deep.equal(['main', 'wt']);
+        });
+    });
+
+    describe('getAvailableAgents CLI fallback status classification', () => {
+        it('classifies completed, prompt, executing, and exited statuses consistently with socket path', async () => {
+            const origExecFile = cp.execFile;
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                if (args.includes('agent') && args.includes('list')) {
+                    callback?.(null, JSON.stringify({
+                        agents: [
+                            { pane_id: 'w1:p1', name: 'a-completed', status: 'completed' },
+                            { pane_id: 'w1:p2', name: 'a-prompt', status: 'prompt' },
+                            { pane_id: 'w1:p3', name: 'a-executing', status: 'executing' },
+                            { pane_id: 'w1:p4', name: 'a-exited', status: 'exited' }
+                        ]
+                    }), '');
+                    return {} as any;
+                }
+                callback?.(null, JSON.stringify({ workspaces: [], panes: [] }), '');
+                return {} as any;
+            };
+
+            try {
+                const agents = await getAvailableAgents(undefined, 'vscode');
+                const byId = new Map(agents.map(a => [a.id, a.statusType]));
+                expect(byId.get('w1:p1')).to.equal('idle');
+                expect(byId.get('w1:p2')).to.equal('waiting');
+                expect(byId.get('w1:p3')).to.equal('working');
+                expect(byId.get('w1:p4')).to.equal('other');
+            } finally {
+                (cp as any).execFile = origExecFile;
+            }
         });
     });
 

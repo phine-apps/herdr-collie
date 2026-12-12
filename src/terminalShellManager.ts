@@ -134,6 +134,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
     private readonly failedStatusBarItem: vscode.StatusBarItem;
 
     private currentFailedRecord: TerminalExecutionRecord | undefined;
+    private currentFailedTerminal: vscode.Terminal | undefined;
     private executionCounter = 0;
     private lastNotifiedSignature = '';
     private lastNotifiedAt = 0;
@@ -169,7 +170,12 @@ export class TerminalShellMonitor implements vscode.Disposable {
             this.disposables.push(
                 vscode.window.onDidCloseTerminal((terminal) => {
                     this.latestByTerminal.delete(terminal);
-                    if (this.currentFailedRecord && this.currentFailedRecord.terminalName === terminal.name) {
+                    if (
+                        this.currentFailedRecord &&
+                        (this.currentFailedTerminal
+                            ? this.currentFailedTerminal === terminal
+                            : this.currentFailedRecord.terminalName === terminal.name)
+                    ) {
                         this.clearFailedIndicator();
                     }
                 })
@@ -270,14 +276,19 @@ export class TerminalShellMonitor implements vscode.Disposable {
         }
 
         if (event.exitCode === 0 && !isManagedHerdr) {
-            if (this.currentFailedRecord && this.currentFailedRecord.terminalName === record.terminalName) {
+            if (
+                this.currentFailedRecord &&
+                (this.currentFailedTerminal
+                    ? this.currentFailedTerminal === event.terminal
+                    : this.currentFailedRecord.terminalName === record.terminalName)
+            ) {
                 this.clearFailedIndicator();
             }
             return record;
         }
 
         if (failed) {
-            await this.handleFailedExecution(record);
+            await this.handleFailedExecution(record, event.terminal);
         }
 
         return record;
@@ -289,7 +300,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
         return mode || 'prompt';
     }
 
-    private async handleFailedExecution(record: TerminalExecutionRecord): Promise<void> {
+    private async handleFailedExecution(record: TerminalExecutionRecord, terminal?: vscode.Terminal): Promise<void> {
         if (!isWorkspaceTrusted(vscode)) {
             return;
         }
@@ -297,6 +308,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
         if (mode === 'off') return;
 
         this.currentFailedRecord = record;
+        this.currentFailedTerminal = terminal;
         const shortCmd = record.commandLine.length > 28
             ? `${record.commandLine.slice(0, 25)}...`
             : record.commandLine;
@@ -355,6 +367,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
 
     public clearFailedIndicator(): void {
         this.currentFailedRecord = undefined;
+        this.currentFailedTerminal = undefined;
         this.failedStatusBarItem.hide();
     }
 

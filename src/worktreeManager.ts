@@ -29,6 +29,7 @@ import {
     formatCodeFence,
     formatGitHubIssueTaskPrompt,
     GitHubIssueSummary,
+    normalizePathForComparison,
     safeRealPath,
     stripTerminalControlSequences
 } from './formatters';
@@ -1569,9 +1570,9 @@ export async function createHerdrWorkspace(options: CreateHerdrWorkspaceOptions)
                 : undefined;
 
             if (!matchedWorkspace && !workspaceId) {
-                const resolvedCwd = path.resolve(cwd);
+                const normalizedTargetCwd = normalizePathForComparison(safeRealPath(cwd));
                 const matchesCwd = (ws: (typeof parsedWorkspaces)[number]) =>
-                    Boolean(ws.cwd && path.resolve(ws.cwd) === resolvedCwd);
+                    Boolean(ws.cwd && normalizePathForComparison(safeRealPath(ws.cwd)) === normalizedTargetCwd);
 
                 if (label) {
                     matchedWorkspace =

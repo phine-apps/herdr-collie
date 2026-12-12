@@ -657,6 +657,68 @@ describe('HerdrSocketClient Unit Tests', function() {
 
             client.dispose();
         });
+
+        it('preserves MAX_DISCONNECT_RETRIES (8) and fast disconnect backoff across ECONNREFUSED retries after disconnect', () => {
+            const { EventEmitter } = require('events');
+            const netModule = require('net');
+            const origCreateConn = netModule.createConnection;
+            const origSetTimeout = global.setTimeout;
+            const origClearTimeout = global.clearTimeout;
+
+            const sockets: any[] = [];
+            const scheduledTimers: Array<{ fn: () => void; delay: number }> = [];
+
+            netModule.createConnection = () => {
+                const sock: any = new EventEmitter();
+                sock.destroy = () => {};
+                sock.write = () => true;
+                sockets.push(sock);
+                return sock;
+            };
+            (global as any).setTimeout = (fn: () => void, delay: number) => {
+                const entry = { fn, delay };
+                scheduledTimers.push(entry);
+                return entry;
+            };
+            (global as any).clearTimeout = () => {};
+
+            const client = HerdrSocketClient.fromSocketPath(path.join(getTestSocketDir(), 'disconnect-retries.sock'));
+            let disconnectCount = 0;
+            client.on('disconnect', () => { disconnectCount++; });
+
+            try {
+                // Establish initial connection, then drop it
+                client.connect();
+                sockets[0].emit('connect');
+                sockets[0].emit('close');
+
+                expect(disconnectCount).to.equal(1);
+                expect(scheduledTimers).to.have.lengthOf(1);
+                expect(scheduledTimers[0].delay).to.equal(300);
+
+                // Simulate 8 consecutive ECONNREFUSED retries while daemon restarts
+                for (let attempt = 1; attempt <= 8; attempt++) {
+                    const timer = scheduledTimers[attempt - 1];
+                    timer.fn();
+                    const retrySock = sockets[attempt];
+                    expect(retrySock).to.exist;
+                    retrySock.emit('error', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+                    retrySock.emit('close');
+                }
+
+                // All 8 disconnect retries should have been scheduled with fast backoff (<= 5000ms), then stop
+                expect(disconnectCount).to.equal(1);
+                expect(scheduledTimers).to.have.lengthOf(8);
+                for (const t of scheduledTimers) {
+                    expect(t.delay).to.be.at.most(5000);
+                }
+            } finally {
+                client.dispose();
+                netModule.createConnection = origCreateConn;
+                global.setTimeout = origSetTimeout;
+                global.clearTimeout = origClearTimeout;
+            }
+        });
     });
 });
 

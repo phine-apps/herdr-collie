@@ -1332,6 +1332,61 @@ describe('worktreeManager Unit Tests', () => {
             expect(res.workspaceId).to.equal('w-2');
             expect(res.rootPaneId).to.equal('w-2:p1');
         });
+
+        it('matches workspace CWD through symlinks in CLI fallback when workspaceId and label are absent', async () => {
+            const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-ws-symlink-'));
+            const realWtDir = path.join(tempRoot, 'real-wt');
+            const symlinkWtDir = path.join(tempRoot, 'link-wt');
+            fs.mkdirSync(realWtDir, { recursive: true });
+            fs.symlinkSync(realWtDir, symlinkWtDir, process.platform === 'win32' ? 'junction' : undefined);
+            const canonicalRealWt = typeof fs.realpathSync.native === 'function'
+                ? fs.realpathSync.native(realWtDir)
+                : fs.realpathSync(realWtDir);
+
+            try {
+                (cp as any).execFile = (_file: string, args: string[], _opts: any, cb: any) => {
+                    const callback = typeof _opts === 'function' ? _opts : cb;
+                    if (args.includes('workspace') && args.includes('create')) {
+                        callback(null, 'created', '');
+                    } else if (args.includes('workspace') && args.includes('list')) {
+                        callback(
+                            null,
+                            JSON.stringify({
+                                workspaces: [
+                                    { workspace_id: 'w-other', label: 'other', cwd: tempRoot },
+                                    { workspace_id: 'w-real', label: 'wt', cwd: canonicalRealWt }
+                                ]
+                            }),
+                            ''
+                        );
+                    } else if (args.includes('pane') && args.includes('list')) {
+                        callback(
+                            null,
+                            JSON.stringify({
+                                panes: [
+                                    { pane_id: 'w-other:p1', workspace_id: 'w-other', cwd: tempRoot },
+                                    { pane_id: 'w-real:p1', workspace_id: 'w-real', cwd: canonicalRealWt }
+                                ]
+                            }),
+                            ''
+                        );
+                    } else {
+                        callback(new Error('unexpected'), '', '');
+                    }
+                    return {} as any;
+                };
+
+                const res = await createHerdrWorkspace({
+                    sessionName: 'vscode',
+                    cwd: symlinkWtDir
+                });
+
+                expect(res.workspaceId).to.equal('w-real');
+                expect(res.rootPaneId).to.equal('w-real:p1');
+            } finally {
+                fs.rmSync(tempRoot, { recursive: true, force: true });
+            }
+        });
     });
 
     describe('collectWorktreeScorecard detached HEAD hint guard', () => {

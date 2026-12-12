@@ -1702,4 +1702,71 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
             changesProvider.dispose();
         }
     });
+
+    it('passes preferredCwd from target file URI in fixDiagnosticWithAgent, fixTestWithAgent, and completeTodoWithAgent', async () => {
+        const repoA = await createTempGitRepo('main');
+        const repoB = await createTempGitRepo('main');
+        const subDirB = path.join(repoB, 'src');
+        fs.mkdirSync(subDirB, { recursive: true });
+        const fileB = path.join(subDirB, 'target.ts');
+        fs.writeFileSync(fileB, '// TODO: implement feature\nexport const broken: number = "oops";\n', 'utf8');
+        const uriB = MockUri.file(fileB);
+
+        const origOpenTextDocument = mockVscode.workspace.openTextDocument;
+        const origShowQuickPick = mockVscode.window.showQuickPick;
+        const pickedFirstAgents: string[] = [];
+
+        (mockVscode.workspace as any).openTextDocument = async () => ({
+            uri: uriB,
+            lineCount: 2,
+            getText: () => '// TODO: implement feature\nexport const broken: number = "oops";\n'
+        });
+        (mockVscode.window as any).showQuickPick = async (items: any[]) => {
+            const agentItems = items.filter((i: any) => i.agent?.id);
+            if (agentItems.length > 0) {
+                pickedFirstAgents.push(agentItems[0].agent.id);
+            }
+            return undefined; // Cancel after inspecting agent ordering
+        };
+
+        const fakeSocket = {
+            isConnected: true,
+            getSnapshot: async () => ({
+                workspaces: [
+                    { workspace_id: 'w-a', label: 'repo-a', cwd: repoA },
+                    { workspace_id: 'w-b', label: 'repo-b', cwd: repoB }
+                ],
+                panes: [
+                    { pane_id: 'w-a:p1', name: 'agent-a', workspace_id: 'w-a', foreground_cwd: repoA, command: 'claude' },
+                    { pane_id: 'w-b:p1', name: 'agent-b', workspace_id: 'w-b', foreground_cwd: repoB, command: 'claude' }
+                ],
+                agents: [
+                    { pane_id: 'w-a:p1', name: 'agent-a', agent_status: 'idle', workspace_id: 'w-a' },
+                    { pane_id: 'w-b:p1', name: 'agent-b', agent_status: 'idle', workspace_id: 'w-b' }
+                ]
+            })
+        } as any;
+
+        try {
+            const fakeContext = { subscriptions: [] } as any;
+            registerContextCommands(fakeContext, createMockCommandContext({
+                getSocketClient: () => fakeSocket
+            }));
+
+            const fakeDiag = {
+                range: { start: { line: 1, character: 0 }, end: { line: 1, character: 10 } },
+                severity: mockVscode.DiagnosticSeverity.Error,
+                message: 'Type string is not assignable to type number'
+            };
+
+            await registeredHandlers.get('herdr-collie.fixDiagnosticWithAgent')!(uriB, fakeDiag);
+            await registeredHandlers.get('herdr-collie.fixTestWithAgent')!(uriB, 'should work', 1, 'fix');
+            await registeredHandlers.get('herdr-collie.completeTodoWithAgent')!(uriB, 'TODO', 'implement feature', 1);
+
+            expect(pickedFirstAgents).to.deep.equal(['w-b:p1', 'w-b:p1', 'w-b:p1']);
+        } finally {
+            (mockVscode.workspace as any).openTextDocument = origOpenTextDocument;
+            (mockVscode.window as any).showQuickPick = origShowQuickPick;
+        }
+    });
 });
