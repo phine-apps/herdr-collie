@@ -204,6 +204,18 @@ describe('microTaskManager Unit Tests', () => {
             expect(prompt).to.include("Argument of type 'string' is not assignable");
             expect(prompt).to.include('```typescript');
             expect(prompt).to.include('add("1", 2);');
+            expect(prompt).to.include('(Line 42):\n\n- **Severity:** Error');
+            expect(prompt).to.include('\n\n**Surrounding Code:**\n```typescript');
+            expect(prompt).to.include('```\n\nPlease analyze this error');
+
+            const promptWithoutSource = formatDiagnosticPrompt(
+                'src/auth.ts',
+                42,
+                { message: 'Generic error', severity: 'Warning' },
+                'const x = 1;'
+            );
+            expect(promptWithoutSource).to.not.include('Source / Code');
+            expect(promptWithoutSource).to.include('- **Severity:** Warning\n- **Message:** Generic error\n\n**Surrounding Code:**');
         });
 
         it('buildDiagnosticFixPrompt extracts surrounding snippet at actual diagnostic line for single and array inputs', () => {
