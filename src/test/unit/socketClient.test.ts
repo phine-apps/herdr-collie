@@ -13,13 +13,25 @@ function getTestSocketDir(): string {
     return process.env['HERDR_TEST_SOCKET_DIR'] || os.tmpdir();
 }
 
+function makeTestSocketPath(sockDir: string, name: string): string {
+    if (process.platform === 'win32') {
+        return `\\\\.\\pipe\\${name}`;
+    }
+    return path.join(sockDir, name);
+}
+
+function unlinkSocketIfNeeded(sockPath: string): void {
+    if (!sockPath || sockPath.startsWith('\\\\.\\pipe\\')) return;
+    try { if (fs.existsSync(sockPath)) fs.unlinkSync(sockPath); } catch {}
+}
+
 function assertUnixSocketSupported(sockDir: string): Promise<void> {
     return new Promise((resolve, reject) => {
-        const probePath = path.join(sockDir, `herdr-probe-${Date.now()}-${Math.random().toString(36).slice(2)}.sock`);
+        const probePath = makeTestSocketPath(sockDir, `herdr-probe-${Date.now()}-${Math.random().toString(36).slice(2)}.sock`);
         const probeServer = net.createServer((s) => s.destroy());
         const cleanup = () => {
             try { probeServer.close(); } catch {}
-            try { if (fs.existsSync(probePath)) fs.unlinkSync(probePath); } catch {}
+            unlinkSocketIfNeeded(probePath);
         };
         probeServer.once('error', (err: NodeJS.ErrnoException) => {
             cleanup();
@@ -67,7 +79,7 @@ describe('HerdrSocketClient Unit Tests', function() {
         beforeEach((done) => {
             receivedServerData = [];
             activeSockets.clear();
-            tempSockPath = path.join(getTestSocketDir(), `herdr-test-${Date.now()}-${Math.random().toString(36).substring(7)}.sock`);
+            tempSockPath = makeTestSocketPath(getTestSocketDir(), `herdr-test-${Date.now()}-${Math.random().toString(36).substring(7)}.sock`);
 
             mockServer = net.createServer((socket) => {
             activeSockets.add(socket);
@@ -152,11 +164,7 @@ describe('HerdrSocketClient Unit Tests', function() {
             await Promise.race([
                 new Promise<void>((resolve) => {
                     mockServer.close(() => {
-                        try {
-                            if (fs.existsSync(tempSockPath)) {
-                                fs.unlinkSync(tempSockPath);
-                            }
-                        } catch (e) {}
+                        unlinkSocketIfNeeded(tempSockPath);
                         resolve();
                     });
                 }),

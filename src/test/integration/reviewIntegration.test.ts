@@ -593,7 +593,11 @@ describe('Integrated Review & Diff-to-Prompt Integration Tests (P3)', function()
         expect(fs.existsSync(junkPath)).to.be.false;
     });
 
-    it('returns an error when untracked snapshotting fails while untracked files exist', async () => {
+    it('returns an error when untracked snapshotting fails while untracked files exist', async function() {
+        if (process.platform === 'win32') {
+            // POSIX chmod 0o000 does not revoke read permissions on Windows NTFS
+            this.skip();
+        }
         const unreadablePath = path.join(tempRepoDir, 'unreadable.txt');
         fs.writeFileSync(unreadablePath, 'secret data\n', 'utf8');
         fs.chmodSync(unreadablePath, 0o000);

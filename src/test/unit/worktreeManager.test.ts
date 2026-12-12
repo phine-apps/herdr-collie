@@ -110,17 +110,17 @@ describe('worktreeManager Unit Tests', () => {
         });
 
         it('appends safely quoted prompt to the agent command', () => {
-            const cmd = buildAgentLaunchCommand('cursor-agent', 'Fix bug in auth service');
+            const cmd = buildAgentLaunchCommand('cursor-agent', 'Fix bug in auth service', 'darwin');
             expect(cmd).to.equal("cursor-agent 'Fix bug in auth service'");
         });
 
         it('handles custom commands with flags and prompts containing quotes', () => {
-            const cmd = buildAgentLaunchCommand('claude --dangerously-skip-permissions', "It's working!");
+            const cmd = buildAgentLaunchCommand('claude --dangerously-skip-permissions', "It's working!", 'darwin');
             expect(cmd).to.equal("claude --dangerously-skip-permissions 'It'\\''s working!'");
         });
 
         it('normalizes embedded newlines in prompt to spaces to prevent terminal shell breakout', () => {
-            const cmd = buildAgentLaunchCommand('claude', 'Line 1\nLine 2\r\nLine 3');
+            const cmd = buildAgentLaunchCommand('claude', 'Line 1\nLine 2\r\nLine 3', 'darwin');
             expect(cmd).to.equal("claude 'Line 1 Line 2 Line 3'");
         });
     });
@@ -292,7 +292,7 @@ describe('worktreeManager Unit Tests', () => {
         it('getInstalledAgentOptions enriches installed agents with integration state badges', async () => {
             cp.execFile = ((cmd: string, args: any, opts: any, cb: any) => {
                 const callback = typeof opts === 'function' ? opts : cb;
-                if (cmd === 'which' && (args?.[0] === 'claude' || args?.[0] === 'agy')) {
+                if ((cmd === 'which' || cmd === 'where') && (args?.[0] === 'claude' || args?.[0] === 'agy')) {
                     callback(null, `/usr/local/bin/${args[0]}`, '');
                     return {} as any;
                 }
@@ -388,6 +388,7 @@ describe('worktreeManager Unit Tests', () => {
                 agentCmd: 'custom-agent',
                 prompt: 'Fix tests\nnow',
                 cwd: '/repo',
+                platform: 'darwin',
                 socketClient: fakeSocket
             });
 
@@ -551,7 +552,7 @@ describe('worktreeManager Unit Tests', () => {
 
             const outsideDir = path.join(tempRoot, 'outside-dir');
             fs.mkdirSync(outsideDir, { recursive: true });
-            fs.symlinkSync(outsideDir, path.join(worktreePath, 'apps'));
+            fs.symlinkSync(outsideDir, path.join(worktreePath, 'apps'), process.platform === 'win32' ? 'junction' : undefined);
 
             const outsideTarget = path.join(tempRoot, 'does-not-exist-yet.env');
             fs.symlinkSync(outsideTarget, path.join(worktreePath, '.env'));
@@ -1010,7 +1011,7 @@ describe('worktreeManager Unit Tests', () => {
 
         it('startAgentInPane avoids CLI retry and shell fallback on timeout/already_exists errors, and strips control chars in buildAgentLaunchCommand', async () => {
             // buildAgentLaunchCommand must strip ANSI CSI and C0 control chars such as \x03 and \x1b
-            const safeCmd = buildAgentLaunchCommand('claude', 'hello\x03\x1b[31mworld\x1b[0m\nnext line');
+            const safeCmd = buildAgentLaunchCommand('claude', 'hello\x03\x1b[31mworld\x1b[0m\nnext line', 'darwin');
             expect(safeCmd).to.equal(`claude 'helloworld next line'`);
 
             let execCalls = 0;

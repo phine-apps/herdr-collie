@@ -1581,7 +1581,7 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
         await createWorktree(mainRepoDir, 'feat/symlink-review-clear', wtPath, 'main');
 
         const symlinkDir = path.join(path.dirname(wtPath), `symlink-${path.basename(wtPath)}`);
-        fs.symlinkSync(wtPath, symlinkDir);
+        fs.symlinkSync(wtPath, symlinkDir, process.platform === 'win32' ? 'junction' : undefined);
         tempDirs.push(symlinkDir);
 
         let clearedTarget: any = 'NOT_CALLED';

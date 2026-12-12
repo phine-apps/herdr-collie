@@ -26,13 +26,25 @@ function getTestSocketDir(): string {
     return process.env['HERDR_TEST_SOCKET_DIR'] || os.tmpdir();
 }
 
+function makeTestSocketPath(sockDir: string, name: string): string {
+    if (process.platform === 'win32') {
+        return `\\\\.\\pipe\\${name}`;
+    }
+    return path.join(sockDir, name);
+}
+
+function unlinkSocketIfNeeded(sockPath: string): void {
+    if (!sockPath || sockPath.startsWith('\\\\.\\pipe\\')) return;
+    try { if (fs.existsSync(sockPath)) fs.unlinkSync(sockPath); } catch {}
+}
+
 function assertUnixSocketSupported(sockDir: string): Promise<void> {
     return new Promise((resolve, reject) => {
-        const probePath = path.join(sockDir, `herdr-fp-probe-${Date.now()}-${Math.random().toString(36).slice(2)}.sock`);
+        const probePath = makeTestSocketPath(sockDir, `herdr-fp-probe-${Date.now()}-${Math.random().toString(36).slice(2)}.sock`);
         const probeServer = net.createServer((s) => s.destroy());
         const cleanup = () => {
             try { probeServer.close(); } catch {}
-            try { if (fs.existsSync(probePath)) fs.unlinkSync(probePath); } catch {}
+            unlinkSocketIfNeeded(probePath);
         };
         probeServer.once('error', (err: NodeJS.ErrnoException) => {
             cleanup();
@@ -125,7 +137,9 @@ describe('Focus History & Actionable Peek End-to-End Integration Tests', functio
         originalExecFile = cp.execFile;
 
         tempSockDir = fs.mkdtempSync(path.join(getTestSocketDir(), 'cfp-'));
-        tempSockPath = path.join(tempSockDir, 'h.sock');
+        tempSockPath = process.platform === 'win32'
+            ? makeTestSocketPath(tempSockDir, `herdr-fp-${Date.now()}-${Math.random().toString(36).slice(2)}.sock`)
+            : path.join(tempSockDir, 'h.sock');
 
         mockServer = net.createServer((socket) => {
             activeSockets.add(socket);

@@ -2449,7 +2449,7 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
             try {
                 fs.mkdirSync(path.dirname(srcFile), { recursive: true });
                 fs.writeFileSync(srcFile, 'export const x: number = "bad";\n', 'utf8');
-                fs.symlinkSync(realDir, linkDir);
+                fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : undefined);
 
                 const realFilePath = fs.realpathSync(srcFile);
                 mockState.workspaceDiagnostics = [[
