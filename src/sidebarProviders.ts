@@ -110,6 +110,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
     readonly onDidUpdateItems: vscode.Event<void> = this._onDidUpdateItems.event;
     private sortOrder: AgentSortOrder = 'grouped';
     private currentItems: HerdrWorkspaceTreeItem[] = [];
+    private lastRenderedItems: vscode.TreeItem[] = [];
     private nextSnapshotMaxAgeMs = 0;
     private refreshSequence = 0;
     private isDisposed = false;
@@ -156,6 +157,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
         if (this.isDisposed) return;
         this.refreshSequence++;
         this.currentItems = [];
+        this.lastRenderedItems = [];
         this.socketClient = newSocketClient;
         if (options?.refresh !== false) {
             this.refresh();
@@ -173,6 +175,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
         this.isDisposed = true;
         this.refreshSequence++;
         this.currentItems = [];
+        this.lastRenderedItems = [];
         this._onDidChangeTreeData.dispose();
         this._onDidUpdateItems.dispose();
     }
@@ -203,6 +206,8 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
 
         const seq = ++this.refreshSequence;
         const isStale = (): boolean => this.isDisposed || seq !== this.refreshSequence;
+        const getStaleFallback = (): vscode.TreeItem[] =>
+            this.isDisposed ? [] : [...this.lastRenderedItems];
         const sessionName = this.getSessionName();
         const maxAgeMs = this.nextSnapshotMaxAgeMs;
         this.nextSnapshotMaxAgeMs = 0;
@@ -212,7 +217,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
             if (this.socketClient.isConnected) {
                 const snapshot = await this.socketClient.getSnapshot(maxAgeMs);
                 if (isStale()) {
-                    return [];
+                    return getStaleFallback();
                 }
                 if (snapshot) {
                     if (this.type === 'workspaces') {
@@ -222,7 +227,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                         const parsedTabs = parseSnapshotTabs(snapshot);
                         const worktrees = await getWorktreesForCwds(parsedWorkspaces.map(w => w.cwd));
                         if (isStale()) {
-                            return [];
+                            return getStaleFallback();
                         }
                         const currentRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 
@@ -259,13 +264,15 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                                 return item;
                             });
                             this.currentItems = items;
+                            this.lastRenderedItems = items;
                             this._onDidUpdateItems.fire();
                             return items;
                         }
                         this.currentItems = [];
-                        this._onDidUpdateItems.fire();
                         const emptyItem = new vscode.TreeItem(l10n.t('(No workspaces found)'), vscode.TreeItemCollapsibleState.None);
                         emptyItem.iconPath = new vscode.ThemeIcon('info');
+                        this.lastRenderedItems = [emptyItem];
+                        this._onDidUpdateItems.fire();
                         return [emptyItem];
                     }
 
@@ -276,7 +283,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                         const sortedAgents = sortAgents(parsedAgents, this.sortOrder);
                         const worktrees = await getWorktreesForCwds(sortedAgents.map(a => a.workspaceCwd));
                         if (isStale()) {
-                            return [];
+                            return getStaleFallback();
                         }
 
                         if (sortedAgents.length > 0) {
@@ -310,13 +317,15 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                                 return item;
                             });
                             this.currentItems = items;
+                            this.lastRenderedItems = items;
                             this._onDidUpdateItems.fire();
                             return items;
                         }
                         this.currentItems = [];
-                        this._onDidUpdateItems.fire();
                         const emptyItem = new vscode.TreeItem(l10n.t('(No agents running)'), vscode.TreeItemCollapsibleState.None);
                         emptyItem.iconPath = new vscode.ThemeIcon('info');
+                        this.lastRenderedItems = [emptyItem];
+                        this._onDidUpdateItems.fire();
                         return [emptyItem];
                     }
                 }
@@ -326,7 +335,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
         }
 
         if (isStale()) {
-            return [];
+            return getStaleFallback();
         }
 
         // 2. CLI Fallback if socket is not connected
@@ -337,6 +346,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                 vscode.TreeItemCollapsibleState.None
             );
             restrictedItem.iconPath = new vscode.ThemeIcon('shield');
+            this.lastRenderedItems = [restrictedItem];
             return [restrictedItem];
         }
         return new Promise((resolve) => {
@@ -353,7 +363,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                     pending--;
                     if (pending === 0) {
                         if (isStale()) {
-                            resolve([]);
+                            resolve(getStaleFallback());
                             return;
                         }
                         const parsedPanes = parsePanes(rawPanes);
@@ -363,7 +373,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                         const parsedTabs = parseTabs(rawTabs);
                         const worktrees = await getWorktreesForCwds(parsedWorkspaces.map(w => w.cwd));
                         if (isStale()) {
-                            resolve([]);
+                            resolve(getStaleFallback());
                             return;
                         }
                         const currentRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -401,12 +411,13 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                         });
 
                         this.currentItems = items.filter(i => i instanceof HerdrWorkspaceTreeItem) as HerdrWorkspaceTreeItem[];
-                        this._onDidUpdateItems.fire();
                         if (items.length === 0) {
                             const emptyItem = new vscode.TreeItem(l10n.t('(No workspaces found)'), vscode.TreeItemCollapsibleState.None);
                             emptyItem.iconPath = new vscode.ThemeIcon('info');
                             items.push(emptyItem);
                         }
+                        this.lastRenderedItems = items;
+                        this._onDidUpdateItems.fire();
                         resolve(items);
                     }
                 };
@@ -451,7 +462,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                     pending--;
                     if (pending === 0) {
                         if (isStale()) {
-                            resolve([]);
+                            resolve(getStaleFallback());
                             return;
                         }
                         const parsedPanes = parsePanes(rawPanes);
@@ -461,7 +472,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                         const sortedAgents = sortAgents(parsedAgents, this.sortOrder);
                         const worktrees = await getWorktreesForCwds(sortedAgents.map(a => a.workspaceCwd));
                         if (isStale()) {
-                            resolve([]);
+                            resolve(getStaleFallback());
                             return;
                         }
 
@@ -497,12 +508,13 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                         });
 
                         this.currentItems = items.filter(i => i instanceof HerdrWorkspaceTreeItem) as HerdrWorkspaceTreeItem[];
-                        this._onDidUpdateItems.fire();
                         if (items.length === 0) {
                             const emptyItem = new vscode.TreeItem(l10n.t('(No agents running)'), vscode.TreeItemCollapsibleState.None);
                             emptyItem.iconPath = new vscode.ThemeIcon('info');
                             items.push(emptyItem);
                         }
+                        this.lastRenderedItems = items;
+                        this._onDidUpdateItems.fire();
                         resolve(items);
                     }
                 };

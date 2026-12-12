@@ -291,4 +291,68 @@ describe('sidebarProviders Unit Tests', () => {
             wsProvider.dispose();
         }
     });
+
+    it('preserves last rendered items when a concurrent refresh supersedes an in-flight getChildren call', async () => {
+        let resolveSupersededSnap!: (val: any) => void;
+        let callIdx = 0;
+        const fakeSocket = {
+            isConnected: true,
+            getSnapshot: () => {
+                callIdx++;
+                if (callIdx === 1) {
+                    return Promise.resolve({
+                        workspaces: [{ id: 'w1', label: 'initial-ws', cwd: '/tmp/ws1', focused: true }],
+                        panes: [],
+                        agents: []
+                    });
+                }
+                if (callIdx === 2) {
+                    return new Promise(resolve => { resolveSupersededSnap = resolve; });
+                }
+                return Promise.resolve({
+                    workspaces: [{ id: 'w2', label: 'latest-ws', cwd: '/tmp/ws2', focused: true }],
+                    panes: [],
+                    agents: []
+                });
+            }
+        } as unknown as HerdrSocketClient;
+
+        const wsProvider = new HerdrWorkspaceProvider('workspaces', fakeSocket, () => 'vscode');
+        let updateEvents = 0;
+        const sub = wsProvider.onDidUpdateItems(() => { updateEvents++; });
+
+        try {
+            const initialItems = await wsProvider.getChildren() as HerdrWorkspaceTreeItem[];
+            expect(initialItems).to.have.lengthOf(1);
+            expect(initialItems[0].rawId).to.equal('w1');
+            expect(updateEvents).to.equal(1);
+
+            // Start an in-flight getChildren(), then trigger a refresh() before it resolves
+            const supersededFetch = wsProvider.getChildren();
+            wsProvider.refresh();
+
+            resolveSupersededSnap({
+                workspaces: [{ id: 'w-stale', label: 'stale-ws', cwd: '/tmp/stale', focused: true }],
+                panes: [],
+                agents: []
+            });
+
+            // Stale fetch must return the previous items (not []) so VS Code does not flash viewsWelcome
+            const fallbackItems = await supersededFetch as HerdrWorkspaceTreeItem[];
+            expect(fallbackItems).to.have.lengthOf(1);
+            expect(fallbackItems[0].rawId).to.equal('w1');
+            expect(wsProvider.getCurrentItems()[0].rawId).to.equal('w1');
+            expect(updateEvents).to.equal(1);
+
+            // Subsequent fetch completes with the fresh data
+            const latestItems = await wsProvider.getChildren() as HerdrWorkspaceTreeItem[];
+            expect(latestItems).to.have.lengthOf(1);
+            expect(latestItems[0].rawId).to.equal('w2');
+            expect(wsProvider.getCurrentItems()[0].rawId).to.equal('w2');
+            expect(updateEvents).to.equal(2);
+        } finally {
+            sub.dispose();
+            wsProvider.dispose();
+        }
+    });
 });
