@@ -469,6 +469,7 @@ export function createTerminalBridge(
                     await new Promise<void>((resolve) => {
                         execHerdr(['--session', normalizedSession, 'workspace', 'focus', wsId], () => resolve());
                     });
+                    if (disposed) return;
                 }
                 await new Promise<void>((resolve) => {
                     execHerdr(['--session', normalizedSession, 'agent', 'focus', target], () => resolve());
@@ -477,6 +478,7 @@ export function createTerminalBridge(
                 await new Promise<void>((resolve) => {
                     execHerdr(['--session', normalizedSession, 'workspace', 'focus', target], () => resolve());
                 });
+                if (disposed) return;
                 await new Promise<void>((resolve) => {
                     execHerdr(['--session', normalizedSession, 'tab', 'focus', targetTabId], () => resolve());
                 });
@@ -485,6 +487,7 @@ export function createTerminalBridge(
                     execHerdr(['--session', normalizedSession, 'workspace', 'focus', target], () => resolve());
                 });
             }
+            if (disposed) return;
         }
 
         const sessionFlag = normalizedSession !== 'default' ? `--session ${normalizedSession}` : '';
@@ -508,6 +511,7 @@ export function createTerminalBridge(
         if (existingTerminal) {
             {
                 const isRunning = await checkHerdrRunning(existingTerminal);
+                if (disposed) return;
                 if (isRunning) {
                     cancelPendingRestoreTimers(existingTerminal);
                     existingTerminal.show();
@@ -518,6 +522,7 @@ export function createTerminalBridge(
                 cancelPendingRestoreTimers(existingTerminal);
                 // Terminal shell is alive but Herdr is not running (e.g. restored terminal on VS Code restart)
                 await ensureServerRunning(normalizedSession);
+                if (disposed) return;
                 existingTerminal.show();
                 existingTerminal.sendText(command);
                 extensionManagedTerminals.add(existingTerminal);
@@ -530,6 +535,7 @@ export function createTerminalBridge(
         }
 
         await ensureServerRunning(normalizedSession);
+        if (disposed) return;
 
         const envOverrides: { [key: string]: string | null | undefined } = {
             HERDR_WORKSPACE: null,

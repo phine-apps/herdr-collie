@@ -373,5 +373,70 @@ describe('terminalShellManager Unit Tests', () => {
                 winAny.onDidCloseTerminal = origClose;
             }
         });
+
+        it('does not update status bar, show warnings, or dispatch prompts after dispose during async awaits', async () => {
+            // 1. Disposed while draining execution stream in handleExecutionEnd
+            const dispatched: string[] = [];
+            const monitor1 = new TerminalShellMonitor(async (prompt) => {
+                dispatched.push(prompt);
+                return true;
+            });
+            const sbItem1 = mockState.statusBarItems.find(i => i.id === 'herdr-collie.terminalFailure');
+            let releaseStream!: () => void;
+            const terminal = { name: 'zsh' } as any;
+            const slowExec = {
+                commandLine: { value: 'pnpm test' },
+                read: () => ({
+                    async *[Symbol.asyncIterator]() {
+                        await new Promise<void>(resolve => { releaseStream = resolve; });
+                        yield 'FAIL';
+                    }
+                })
+            };
+
+            monitor1.handleExecutionStart({ terminal, execution: slowExec });
+            const endPromise = monitor1.handleExecutionEnd({ terminal, execution: slowExec, exitCode: 1 });
+            await new Promise(resolve => setTimeout(resolve, 10));
+            monitor1.dispose();
+            releaseStream();
+            const record1 = await endPromise;
+
+            expect(record1).to.be.undefined;
+            expect(sbItem1?.visible).to.be.false;
+            expect(mockState.lastWarningMessage).to.be.undefined;
+            expect(dispatched).to.be.empty;
+
+            // 2. Disposed while waiting on showWarningMessage in handleFailedExecution
+            const origShowWarning = mockVscode.window.showWarningMessage;
+            let resolveWarning!: (choice: string | undefined) => void;
+            (mockVscode.window as any).showWarningMessage = async (msg: string, ...items: string[]) => {
+                mockState.lastWarningMessage = { message: msg, items };
+                return await new Promise<string | undefined>(resolve => { resolveWarning = resolve; });
+            };
+
+            const monitor2 = new TerminalShellMonitor(async (prompt) => {
+                dispatched.push(prompt);
+                return true;
+            });
+            try {
+                const fastExec = {
+                    commandLine: { value: 'cargo test' },
+                    read: () => createAsyncChunks(['error[E0308]'])
+                };
+                monitor2.handleExecutionStart({ terminal, execution: fastExec });
+                const endPromise2 = monitor2.handleExecutionEnd({ terminal, execution: fastExec, exitCode: 1 });
+                await new Promise(resolve => setTimeout(resolve, 15));
+
+                monitor2.dispose();
+                resolveWarning('Fix with Herdr Agent');
+                await endPromise2;
+
+                expect(dispatched).to.be.empty;
+                expect(monitor2.getCurrentFailedRecord()).to.be.undefined;
+            } finally {
+                mockVscode.window.showWarningMessage = origShowWarning;
+                monitor2.dispose();
+            }
+        });
     });
 });

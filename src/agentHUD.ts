@@ -1142,10 +1142,21 @@ export class AgentHUD implements vscode.Disposable {
         const session = sessionOverride ?? this.getSessionName();
         const sessionArgs = session ? ['--session', session] : [];
         return new Promise<boolean>((resolve) => {
-            execHerdr([...sessionArgs, 'agent', 'prompt', '--', agentId, prompt], { cwd }, (err) => {
+            execHerdr([...sessionArgs, 'agent', 'prompt', '--', agentId, prompt], { cwd }, (err, _stdout, stderr) => {
                 if (err) {
+                    const errText = `${err.message || ''} ${stderr || ''}`;
+                    if (!errText.includes('agent_not_found')) {
+                        resolve(false);
+                        return;
+                    }
                     execHerdr([...sessionArgs, 'pane', 'send-text', '--', agentId, prompt], { cwd }, (fbErr) => {
-                        resolve(!fbErr);
+                        if (fbErr) {
+                            resolve(false);
+                            return;
+                        }
+                        execHerdr([...sessionArgs, 'pane', 'send-keys', '--', agentId, 'enter'], { cwd }, (keyErr) => {
+                            resolve(!keyErr);
+                        });
                     });
                 } else {
                     resolve(true);

@@ -594,7 +594,7 @@ describe('microTaskManager Unit Tests', () => {
     });
 
     describe('sendPromptToAgent CLI option terminator', () => {
-        it('passes -- before agentId for both agent prompt and fallback pane send-text when prompt starts with hyphen', async () => {
+        it('passes -- before agentId for agent prompt and fallback pane send-text + enter on agent_not_found', async () => {
             const origExecFile = cp.execFile;
             const cliCalls: string[][] = [];
             (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
@@ -613,7 +613,60 @@ describe('microTaskManager Unit Tests', () => {
                 expect(ok).to.be.true;
                 expect(cliCalls).to.deep.equal([
                     ['--session', 'vscode', 'agent', 'prompt', '--', 'w1:p1', '--- diff header'],
-                    ['--session', 'vscode', 'pane', 'send-text', '--', 'w1:p1', '--- diff header']
+                    ['--session', 'vscode', 'pane', 'send-text', '--', 'w1:p1', '--- diff header'],
+                    ['--session', 'vscode', 'pane', 'send-keys', '--', 'w1:p1', 'enter']
+                ]);
+            } finally {
+                (cp as any).execFile = origExecFile;
+            }
+        });
+
+        it('does not fall back to pane send-text when agent prompt fails with a non-agent_not_found error', async () => {
+            const origExecFile = cp.execFile;
+            const cliCalls: string[][] = [];
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                cliCalls.push([...args]);
+                callback?.(new Error('command timed out'), '', 'timeout');
+                return {} as any;
+            };
+
+            try {
+                const ok = await sendPromptToAgent('w1:p1', 'run tests', { sessionName: 'vscode' });
+                expect(ok).to.be.false;
+                expect(cliCalls).to.deep.equal([
+                    ['--session', 'vscode', 'agent', 'prompt', '--', 'w1:p1', 'run tests']
+                ]);
+            } finally {
+                (cp as any).execFile = origExecFile;
+            }
+        });
+
+        it('returns false when fallback pane send-keys enter fails', async () => {
+            const origExecFile = cp.execFile;
+            const cliCalls: string[][] = [];
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                cliCalls.push([...args]);
+                if (args.includes('agent') && args.includes('prompt')) {
+                    callback?.(new Error('failed'), '', 'agent_not_found');
+                    return {} as any;
+                }
+                if (args.includes('send-keys')) {
+                    callback?.(new Error('pane closed'), '', 'pane closed');
+                    return {} as any;
+                }
+                callback?.(null, '', '');
+                return {} as any;
+            };
+
+            try {
+                const ok = await sendPromptToAgent('w1:p1', 'run tests', { sessionName: 'vscode' });
+                expect(ok).to.be.false;
+                expect(cliCalls).to.deep.equal([
+                    ['--session', 'vscode', 'agent', 'prompt', '--', 'w1:p1', 'run tests'],
+                    ['--session', 'vscode', 'pane', 'send-text', '--', 'w1:p1', 'run tests'],
+                    ['--session', 'vscode', 'pane', 'send-keys', '--', 'w1:p1', 'enter']
                 ]);
             } finally {
                 (cp as any).execFile = origExecFile;

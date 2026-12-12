@@ -138,6 +138,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
     private executionCounter = 0;
     private lastNotifiedSignature = '';
     private lastNotifiedAt = 0;
+    private isDisposed = false;
 
     constructor(
         private readonly dispatchPrompt: TerminalPromptDispatcher,
@@ -169,6 +170,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
         if (typeof vscode.window.onDidCloseTerminal === 'function') {
             this.disposables.push(
                 vscode.window.onDidCloseTerminal((terminal) => {
+                    if (this.isDisposed) return;
                     this.latestByTerminal.delete(terminal);
                     if (
                         this.currentFailedRecord &&
@@ -188,7 +190,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
     }
 
     public handleExecutionStart(event: TerminalShellExecutionStartEventLike): void {
-        if (!event?.execution || typeof event.execution.read !== 'function') return;
+        if (this.isDisposed || !event?.execution || typeof event.execution.read !== 'function') return;
         const streamState: CapturedStreamState = {
             buffer: '',
             startedAt: Date.now(),
@@ -198,6 +200,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
         streamState.donePromise = (async () => {
             try {
                 for await (const chunk of event.execution.read()) {
+                    if (this.isDisposed) break;
                     if (typeof chunk !== 'string') continue;
                     streamState.buffer += chunk;
                     if (streamState.buffer.length > MAX_CAPTURED_STREAM_CHARS * 1.5) {
@@ -213,7 +216,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
     }
 
     public async handleExecutionEnd(event: TerminalShellExecutionEndEventLike): Promise<TerminalExecutionRecord | undefined> {
-        if (!event?.terminal || !event?.execution) return undefined;
+        if (this.isDisposed || !event?.terminal || !event?.execution) return undefined;
 
         const commandLine = (event.execution.commandLine?.value || '').trim();
         let rawOutput = '';
@@ -230,6 +233,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
             const collectTask = (async () => {
                 try {
                     for await (const chunk of event.execution.read()) {
+                        if (this.isDisposed) break;
                         if (typeof chunk !== 'string') continue;
                         rawOutput += chunk;
                         if (rawOutput.length > MAX_CAPTURED_STREAM_CHARS * 1.5) {
@@ -245,6 +249,8 @@ export class TerminalShellMonitor implements vscode.Disposable {
                 new Promise<void>(resolve => setTimeout(resolve, 150))
             ]);
         }
+
+        if (this.isDisposed) return undefined;
 
         const cleanedOutput = truncateOutputTail(
             stripTerminalControlSequences(rawOutput),
@@ -301,7 +307,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
     }
 
     private async handleFailedExecution(record: TerminalExecutionRecord, terminal?: vscode.Terminal): Promise<void> {
-        if (!isWorkspaceTrusted(vscode)) {
+        if (this.isDisposed || !isWorkspaceTrusted(vscode)) {
             return;
         }
         const mode = this.getFailureActionMode();
@@ -341,6 +347,8 @@ export class TerminalShellMonitor implements vscode.Disposable {
             dismissBtn
         );
 
+        if (this.isDisposed) return;
+
         if (choice === fixBtn) {
             await this.sendExecutionRecord(record, false);
         } else if (choice === stageBtn) {
@@ -368,13 +376,17 @@ export class TerminalShellMonitor implements vscode.Disposable {
     public clearFailedIndicator(): void {
         this.currentFailedRecord = undefined;
         this.currentFailedTerminal = undefined;
-        this.failedStatusBarItem.hide();
+        if (!this.isDisposed) {
+            this.failedStatusBarItem.hide();
+        }
     }
 
     public async sendExecutionRecord(record: TerminalExecutionRecord, stageOnly = false): Promise<boolean> {
+        if (this.isDisposed) return false;
         if (!(await ensureWorkspaceTrustedForAction(vscode))) {
             return false;
         }
+        if (this.isDisposed) return false;
         const prompt = formatFailedCommandPrompt(record);
         if (!prompt) return false;
 
@@ -391,6 +403,8 @@ export class TerminalShellMonitor implements vscode.Disposable {
             preferredCwd: record.cwd
         });
 
+        if (this.isDisposed) return sent;
+
         if (sent && record.failed && this.currentFailedRecord?.id === record.id) {
             this.clearFailedIndicator();
         }
@@ -398,9 +412,11 @@ export class TerminalShellMonitor implements vscode.Disposable {
     }
 
     public async fixFailedExecutionWizard(): Promise<void> {
+        if (this.isDisposed) return;
         if (!(await ensureWorkspaceTrustedForAction(vscode))) {
             return;
         }
+        if (this.isDisposed) return;
         const failedHistory = this.getRecentExecutions(true);
         const targetList = failedHistory.length > 0 ? failedHistory : this.getRecentExecutions(false);
 
@@ -431,11 +447,14 @@ export class TerminalShellMonitor implements vscode.Disposable {
             }
         );
 
-        if (!picked) return;
+        if (this.isDisposed || !picked) return;
         await this.sendExecutionRecord(picked.record, false);
     }
 
     public dispose(): void {
+        this.isDisposed = true;
+        this.currentFailedRecord = undefined;
+        this.currentFailedTerminal = undefined;
         while (this.disposables.length > 0) {
             try {
                 this.disposables.pop()?.dispose();

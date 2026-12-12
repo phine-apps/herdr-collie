@@ -2529,4 +2529,72 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
             }
         });
     });
+
+    describe('sendPromptToAgent CLI fallback behavior', () => {
+        it('falls back to pane send-text followed by pane send-keys enter on agent_not_found', async () => {
+            const cp = require('child_process');
+            const origExecFile = cp.execFile;
+            const cliCalls: string[][] = [];
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                cliCalls.push([...args]);
+                if (args.includes('agent') && args.includes('prompt')) {
+                    callback?.(new Error('agent_not_found'), '', 'agent_not_found');
+                    return {} as any;
+                }
+                callback?.(null, '', '');
+                return {} as any;
+            };
+
+            const disconnectedClient: any = {
+                on: () => {},
+                off: () => {},
+                isConnected: false,
+                getSnapshot: async () => null
+            };
+            const hud = new AgentHUD(disconnectedClient as unknown as HerdrSocketClient, () => 'vscode');
+            try {
+                const ok = await hud.sendPromptToAgentPublic('w1:p1', 'fix lint errors', '/repo', 'vscode');
+                expect(ok).to.be.true;
+                expect(cliCalls).to.deep.equal([
+                    ['--session', 'vscode', 'agent', 'prompt', '--', 'w1:p1', 'fix lint errors'],
+                    ['--session', 'vscode', 'pane', 'send-text', '--', 'w1:p1', 'fix lint errors'],
+                    ['--session', 'vscode', 'pane', 'send-keys', '--', 'w1:p1', 'enter']
+                ]);
+            } finally {
+                (cp as any).execFile = origExecFile;
+                hud.dispose();
+            }
+        });
+
+        it('does not fall back to pane send-text on non-agent_not_found errors and returns false', async () => {
+            const cp = require('child_process');
+            const origExecFile = cp.execFile;
+            const cliCalls: string[][] = [];
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                cliCalls.push([...args]);
+                callback?.(new Error('daemon unavailable'), '', 'connection refused');
+                return {} as any;
+            };
+
+            const disconnectedClient: any = {
+                on: () => {},
+                off: () => {},
+                isConnected: false,
+                getSnapshot: async () => null
+            };
+            const hud = new AgentHUD(disconnectedClient as unknown as HerdrSocketClient, () => 'vscode');
+            try {
+                const ok = await hud.sendPromptToAgentPublic('w1:p1', 'fix lint errors', '/repo', 'vscode');
+                expect(ok).to.be.false;
+                expect(cliCalls).to.deep.equal([
+                    ['--session', 'vscode', 'agent', 'prompt', '--', 'w1:p1', 'fix lint errors']
+                ]);
+            } finally {
+                (cp as any).execFile = origExecFile;
+                hud.dispose();
+            }
+        });
+    });
 });
