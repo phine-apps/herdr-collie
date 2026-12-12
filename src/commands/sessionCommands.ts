@@ -621,17 +621,19 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
             await Promise.all(sessions.map(sName => {
                 return new Promise<void>((resolve) => {
                     const sessionArgs = ['--session', sName];
-                    let pending = 2;
+                    let pending = 3;
                     let rawWs = '';
                     let rawPanes = '';
+                    let rawAgents = '';
                     const checkDone = async () => {
                         pending--;
                         if (pending === 0) {
                             const parsedPanes = parsePanes(rawPanes);
                             const parsedWs = parseWorkspaces(rawWs, parsedPanes, os.homedir());
+                            const parsedAg = parseAgents(rawAgents, parsedWs);
                             const worktrees = await getWorktreesForCwds(parsedWs.map(w => w.cwd));
                             parsedWs.forEach(ws => {
-                                const displayInfo = formatWorkspaceDisplay(ws, worktrees, [], currentFolder);
+                                const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAg, currentFolder);
                                 wsItems.push({
                                     label: `[${sName}] $(${displayInfo.iconId}) ${displayInfo.label}`,
                                     description: displayInfo.description,
@@ -650,6 +652,10 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
                     });
                     execHerdr([...sessionArgs, 'pane', 'list'], { skipAutoStart: true }, (err, out) => {
                         if (!err && out) rawPanes = out;
+                        checkDone();
+                    });
+                    execHerdr([...sessionArgs, 'agent', 'list'], { skipAutoStart: true }, (err, out) => {
+                        if (!err && out) rawAgents = out;
                         checkDone();
                     });
                 });

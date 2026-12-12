@@ -539,4 +539,33 @@ describe('reviewManager Unit Tests', () => {
             }
         });
     });
+
+    describe('parseGitStatusPorcelain arrow filename handling', () => {
+        it('does not split non-rename filenames containing " -> " while still parsing renames and copies', () => {
+            const output = [
+                '?? notes -> draft.txt',
+                ' M docs/a -> b.md',
+                'R  old/file.ts -> new/file.ts',
+                'C  src/orig.ts -> src/copy.ts'
+            ].join('\n');
+
+            const parsed = parseGitStatusPorcelain(output, '/repo');
+            expect(parsed).to.have.lengthOf(4);
+
+            expect(parsed[0].status).to.equal('??');
+            expect(parsed[0].filePath).to.equal('notes -> draft.txt');
+            expect(parsed[0].originalFilePath).to.be.undefined;
+
+            expect(parsed[1].status).to.equal('M');
+            expect(parsed[1].filePath).to.equal('docs/a -> b.md');
+            expect(parsed[1].originalFilePath).to.be.undefined;
+
+            expect(parsed[2].status).to.equal('R');
+            expect(parsed[2].originalFilePath).to.equal('old/file.ts');
+            expect(parsed[2].filePath).to.equal('new/file.ts');
+
+            expect(parsed[3].originalFilePath).to.equal('src/orig.ts');
+            expect(parsed[3].filePath).to.equal('src/copy.ts');
+        });
+    });
 });

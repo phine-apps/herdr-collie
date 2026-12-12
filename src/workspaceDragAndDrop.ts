@@ -122,8 +122,13 @@ export class WorkspaceDragAndDropController implements vscode.TreeDragAndDropCon
 
         // If target is undefined, user dropped on empty space below the list -> move to the end
         if (!target) {
-            const lastItem = currentItems[currentItems.length - 1];
-            if (validSourceItems.some(s => (s.rawId || s.id) === (lastItem.rawId || lastItem.id))) {
+            const sourceIdSet = new Set(sourceIds);
+            const trailingSlice = currentItems.slice(currentItems.length - sourceIdSet.size);
+            const alreadyAtEnd = trailingSlice.length === sourceIdSet.size && trailingSlice.every(item => {
+                const itemRawId = item.rawId || (item.id ? item.id.split(':')[0] : '');
+                return sourceIdSet.has(itemRawId);
+            });
+            if (alreadyAtEnd) {
                 // Already at the end
                 return;
             }

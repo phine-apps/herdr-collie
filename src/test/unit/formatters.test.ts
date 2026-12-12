@@ -1449,6 +1449,47 @@ describe('formatters Unit Tests', () => {
             expect(prPrompt).to.not.include('\x1b');
         });
     });
+
+    describe('formatWorkspaceDisplay cross-workspace isolation', () => {
+        it('does not attribute an agent with a mismatched workspaceId to another workspace sharing label or cwd', () => {
+            const wsA = { id: 'ws-a', label: 'app', cwd: '/repos/shared/app', focused: false };
+            const wsB = { id: 'ws-b', label: 'app', cwd: '/repos/shared/app', focused: true };
+            const agentInB = {
+                id: 'ws-b:p1',
+                name: 'claude',
+                status: 'working',
+                statusType: 'working' as const,
+                statusIcon: '🟢' as const,
+                isWorking: true,
+                isBlocked: false,
+                workspaceId: 'ws-b',
+                workspaceLabel: 'app',
+                workspaceCwd: '/repos/shared/app'
+            };
+            const legacyAgentWithoutId = {
+                id: 'legacy-p1',
+                name: 'codex',
+                status: 'idle',
+                statusType: 'idle' as const,
+                statusIcon: '🟡' as const,
+                isWorking: false,
+                isBlocked: false,
+                workspaceId: '',
+                workspaceLabel: 'app',
+                workspaceCwd: '/repos/shared/app'
+            };
+
+            const displayA = formatWorkspaceDisplay(wsA, [], [agentInB]);
+            expect(displayA.matchedAgents).to.have.lengthOf(0);
+            expect(displayA.agentBadges).to.be.undefined;
+
+            const displayB = formatWorkspaceDisplay(wsB, [], [agentInB]);
+            expect(displayB.matchedAgents.map(a => a.id)).to.deep.equal(['ws-b:p1']);
+
+            const displayAFallback = formatWorkspaceDisplay(wsA, [], [legacyAgentWithoutId]);
+            expect(displayAFallback.matchedAgents.map(a => a.id)).to.deep.equal(['legacy-p1']);
+        });
+    });
 });
 
 

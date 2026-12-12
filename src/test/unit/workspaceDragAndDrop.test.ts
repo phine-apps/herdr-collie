@@ -361,4 +361,34 @@ describe('WorkspaceDragAndDropController Unit Tests', () => {
             expect(resolveAgentAutoSelection([a1, a2], ws1, a2, true)?.rawId).to.equal('a1');
         });
     });
+
+    describe('WorkspaceDragAndDropController non-contiguous multi-select drop to end', () => {
+        it('moves non-contiguous selection including the last item to the end instead of ignoring the drop', async () => {
+            const ws1 = new HerdrWorkspaceTreeItem('WS 1', 'ws-1', mockVscode.TreeItemCollapsibleState.None);
+            const ws2 = new HerdrWorkspaceTreeItem('WS 2', 'ws-2', mockVscode.TreeItemCollapsibleState.None);
+            const ws3 = new HerdrWorkspaceTreeItem('WS 3', 'ws-3', mockVscode.TreeItemCollapsibleState.None);
+            const moves: Array<{ ids: string[]; before: string | null }> = [];
+            const mockSocket: any = {
+                isConnected: true,
+                moveWorkspaces: async (ids: string[], before: string | null) => {
+                    moves.push({ ids, before });
+                }
+            };
+            const controller = new WorkspaceDragAndDropController(() => [ws1, ws2, ws3], mockSocket);
+
+            const makeTransfer = (items: HerdrWorkspaceTreeItem[]) => ({
+                get: (mime: string) => mime === 'application/vnd.code.tree.herdr-collie.workspaces'
+                    ? { value: items }
+                    : undefined
+            }) as any;
+
+            // Non-contiguous [ws-1, ws-3] dropped at end -> must move to end
+            await controller.handleDrop(undefined, makeTransfer([ws1, ws3]), {} as any);
+            expect(moves).to.deep.equal([{ ids: ['ws-1', 'ws-3'], before: null }]);
+
+            // Contiguous trailing [ws-2, ws-3] dropped at end -> no-op
+            await controller.handleDrop(undefined, makeTransfer([ws2, ws3]), {} as any);
+            expect(moves).to.have.lengthOf(1);
+        });
+    });
 });

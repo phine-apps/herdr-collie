@@ -1375,4 +1375,58 @@ describe('worktreeManager Unit Tests', () => {
             }
         });
     });
+
+    describe('launchWorktreeAgentWizard detached HEAD base branch fallback', () => {
+        it('falls back to currentBranch when local branch list is empty so QuickPick is not empty', async () => {
+            const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'herdr-wt-detached-'));
+            const origWorkspaceFolders = Object.getOwnPropertyDescriptor(mockVscode.workspace, 'workspaceFolders');
+            const origExecFile = cp.execFile;
+            const origShowInputBox = mockVscode.window.showInputBox;
+            const origShowQuickPick = mockVscode.window.showQuickPick;
+
+            let capturedBaseBranchItems: any[] = [];
+            try {
+                Object.defineProperty(mockVscode.workspace, 'workspaceFolders', {
+                    configurable: true,
+                    get: () => [{ uri: { fsPath: tempDir }, name: 'repo', index: 0 }]
+                });
+
+                (cp as any).execFile = (file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                    const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                    if (file === 'git') {
+                        if (args.includes('--show-toplevel')) {
+                            callback?.(null, `${tempDir}\n`, '');
+                        } else if (args[0] === 'branch') {
+                            callback?.(null, '', '');
+                        } else if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') {
+                            callback?.(null, 'HEAD\n', '');
+                        } else {
+                            callback?.(null, '', '');
+                        }
+                        return {} as any;
+                    }
+                    callback?.(new Error('not found'), '', '');
+                    return {} as any;
+                };
+
+                mockVscode.window.showInputBox = async () => 'feat/from-detached';
+                mockVscode.window.showQuickPick = async (items: any) => {
+                    capturedBaseBranchItems = await Promise.resolve(items);
+                    return undefined; // Cancel after capturing base branch items
+                };
+
+                await launchWorktreeAgentWizard('default', () => {});
+                expect(capturedBaseBranchItems).to.have.lengthOf(1);
+                expect(capturedBaseBranchItems[0].branchName).to.equal('HEAD');
+            } finally {
+                (cp as any).execFile = origExecFile;
+                mockVscode.window.showInputBox = origShowInputBox;
+                mockVscode.window.showQuickPick = origShowQuickPick;
+                if (origWorkspaceFolders) {
+                    Object.defineProperty(mockVscode.workspace, 'workspaceFolders', origWorkspaceFolders);
+                }
+                fs.rmSync(tempDir, { recursive: true, force: true });
+            }
+        });
+    });
 });

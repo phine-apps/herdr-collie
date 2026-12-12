@@ -612,6 +612,43 @@ describe('HerdrSocketClient Unit Tests', function() {
                 netModule.createConnection = origCreateConn;
             }
         });
+
+        it('sendPaneInput only falls back to send_text/send_keys on unsupported-method errors, not timeouts', async () => {
+            const client = new HerdrSocketClient('default', '/tmp/unused-send-input.sock');
+            const calls: Array<{ method: string; params: any }> = [];
+
+            // Case 1: Timeout error -> must NOT fall back (prevents duplicate input)
+            (client as any).request = async (method: string, params: any) => {
+                calls.push({ method, params });
+                throw new Error("Herdr socket request 'pane.send_input' timed out");
+            };
+
+            let threw = false;
+            try {
+                await client.sendPaneInput('w1:p1', 'y', ['enter']);
+            } catch (err: any) {
+                threw = true;
+                expect(err.message).to.include('timed out');
+            }
+            expect(threw).to.be.true;
+            expect(calls.map(c => c.method)).to.deep.equal(['pane.send_input']);
+
+            // Case 2: Unknown/unsupported method error -> falls back to pane.send_text + pane.send_keys
+            calls.length = 0;
+            (client as any).request = async (method: string, params: any) => {
+                calls.push({ method, params });
+                if (method === 'pane.send_input') {
+                    throw new Error('Unknown method: pane.send_input');
+                }
+                return { ok: true };
+            };
+
+            const res = await client.sendPaneInput('w1:p1', 'hello', ['enter']);
+            expect(res).to.deep.equal({ ok: true });
+            expect(calls.map(c => c.method)).to.deep.equal(['pane.send_input', 'pane.send_text', 'pane.send_keys']);
+
+            client.dispose();
+        });
     });
 });
 

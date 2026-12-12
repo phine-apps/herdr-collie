@@ -475,10 +475,13 @@ export function formatWorkspaceDisplay(
     const isFocused = Boolean(ws.focused);
 
     // Filter agents associated with this workspace
-    const wsAgents = agents.filter(a => 
-        a.workspaceId === ws.id || 
-        (a.workspaceLabel && a.workspaceLabel === ws.label) || 
-        (wsCwdNorm && a.workspaceCwd && normalizePathForComparison(a.workspaceCwd) === wsCwdNorm)
+    const wsAgents = agents.filter(a =>
+        a.workspaceId
+            ? a.workspaceId === ws.id
+            : Boolean(
+                (a.workspaceLabel && a.workspaceLabel === ws.label) ||
+                (wsCwdNorm && a.workspaceCwd && normalizePathForComparison(a.workspaceCwd) === wsCwdNorm)
+            )
     );
 
     // Roll-up agent status to workspace

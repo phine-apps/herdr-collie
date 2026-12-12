@@ -25,7 +25,9 @@ import {
     formatDurationCompact,
     sortAgents,
     formatAgentDisplay,
-    getEffectiveAgentBadgeIcon
+    getEffectiveAgentBadgeIcon,
+    safeRealPath,
+    isSameOrSubPath
 } from './formatters';
 import { AttentionTracker, AttentionSummary, AttentionJumpResult } from './attentionTracker';
 import { isWorkspaceTrusted } from './workspaceTrust';
@@ -63,14 +65,7 @@ export interface AutoVerifyDiagnosticsSummary {
     problemsByFile: { [file: string]: { line: number; severity: 'Error' | 'Warning'; message: string }[] };
 }
 
-function normalizePathForMatch(p?: string): string {
-    if (!p) return '';
-    let normalized = path.normalize(p).replace(/[\/\\]+$/, '');
-    if (process.platform === 'win32' || process.platform === 'darwin') {
-        normalized = normalized.toLowerCase();
-    }
-    return normalized;
-}
+
 
 /**
  * Collects Error-severity diagnostics from VS Code Language Server, optionally scoped to an agent's workspace CWD
@@ -95,8 +90,8 @@ export function collectWorkspaceErrorsForAgent(agentCwd?: string): AutoVerifyDia
         return { totalErrors: 0, fileCount: 0, problemsByFile };
     }
 
-    const cwdNorm = normalizePathForMatch(agentCwd);
     const hasAbsoluteCwd = Boolean(agentCwd && path.isAbsolute(agentCwd));
+    const cwdReal = hasAbsoluteCwd && agentCwd ? safeRealPath(agentCwd) : '';
 
     for (const entry of allDiagnostics) {
         if (!Array.isArray(entry) || entry.length < 2 || !entry[0] || !Array.isArray(entry[1])) {
@@ -110,11 +105,9 @@ export function collectWorkspaceErrorsForAgent(agentCwd?: string): AutoVerifyDia
         if ((scheme && scheme !== 'file') || !fsPath || !path.isAbsolute(fsPath)) {
             continue;
         }
-        if (hasAbsoluteCwd) {
-            const fileNorm = normalizePathForMatch(fsPath);
-            if (fileNorm !== cwdNorm && !fileNorm.startsWith(cwdNorm + path.sep)) {
-                continue;
-            }
+        const fileReal = hasAbsoluteCwd ? safeRealPath(fsPath) : fsPath;
+        if (hasAbsoluteCwd && !isSameOrSubPath(fileReal, cwdReal)) {
+            continue;
         }
 
         const errorSeverity = vscode.DiagnosticSeverity ? vscode.DiagnosticSeverity.Error : 0;
@@ -122,8 +115,8 @@ export function collectWorkspaceErrorsForAgent(agentCwd?: string): AutoVerifyDia
         if (errors.length === 0) continue;
 
         let relPath = '';
-        if (hasAbsoluteCwd && agentCwd && fsPath && path.isAbsolute(fsPath)) {
-            const candidate = path.relative(agentCwd, fsPath).replace(/\\/g, '/');
+        if (hasAbsoluteCwd && cwdReal && fileReal && path.isAbsolute(fileReal)) {
+            const candidate = path.relative(cwdReal, fileReal).replace(/\\/g, '/');
             if (candidate && !candidate.startsWith('..')) {
                 relPath = candidate;
             }

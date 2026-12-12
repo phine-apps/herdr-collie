@@ -2,6 +2,7 @@
  * Copyright (c) 2026 Herdr Collie Authors
  * Licensed under the MIT License.
  */
+import * as os from 'os';
 import * as vscode from 'vscode';
 import * as l10n from '@vscode/l10n';
 import { HerdrSocketClient } from './socketClient';
@@ -12,6 +13,7 @@ import {
     parseSnapshotAgents, 
     parseWorkspaces, 
     parsePanes,
+    parseAgents,
     GitWorktreeInfo 
 } from './parsers';
 import { execHerdr } from './executors';
@@ -127,7 +129,7 @@ export class WorkspaceHUD implements vscode.Disposable {
             const snapshot = await this.socketClient.getSnapshot(options?.maxAgeMs ?? 0);
             if (this.isDisposed || seq !== this.refreshSequence) return;
             if (snapshot) {
-                workspaces = parseSnapshotWorkspaces(snapshot);
+                workspaces = parseSnapshotWorkspaces(snapshot, os.homedir());
                 agents = parseSnapshotAgents(snapshot, workspaces);
             }
         }
@@ -138,18 +140,21 @@ export class WorkspaceHUD implements vscode.Disposable {
                 this.updateHUDText(undefined);
                 return;
             }
-            workspaces = await new Promise<ParsedWorkspace[]>((resolve) => {
+            const cliData = await new Promise<{ workspaces: ParsedWorkspace[]; agents: ParsedAgent[] }>((resolve) => {
                 const session = this.getSessionName();
                 const sessionArgs = ['--session', session];
                 let rawWorkspaces = '';
                 let rawPanes = '';
-                let pending = 2;
+                let rawAgents = '';
+                let pending = 3;
 
                 const checkDone = () => {
                     pending--;
                     if (pending === 0) {
                         const parsedPanes = parsePanes(rawPanes);
-                        resolve(parseWorkspaces(rawWorkspaces, parsedPanes));
+                        const parsedWorkspaces = parseWorkspaces(rawWorkspaces, parsedPanes, os.homedir());
+                        const parsedAgents = parseAgents(rawAgents, parsedWorkspaces);
+                        resolve({ workspaces: parsedWorkspaces, agents: parsedAgents });
                     }
                 };
 
@@ -162,8 +167,15 @@ export class WorkspaceHUD implements vscode.Disposable {
                     if (!err && stdout) rawPanes = stdout;
                     checkDone();
                 });
+
+                execHerdr([...sessionArgs, 'agent', 'list'], { skipAutoStart: true }, (err, stdout) => {
+                    if (!err && stdout) rawAgents = stdout;
+                    checkDone();
+                });
             });
             if (this.isDisposed || seq !== this.refreshSequence) return;
+            workspaces = cliData.workspaces;
+            agents = cliData.agents;
         }
 
         const focusedWs = workspaces.find(w => w.focused) || workspaces[0];
