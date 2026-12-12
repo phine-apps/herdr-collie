@@ -32,6 +32,7 @@
       "supported": "limited",
       "description": "%capabilities.untrustedWorkspaces.description%",
       "restrictedConfigurations": [
+        "herdr-collie.autoStartServer",
         "herdr-collie.defaultAgentCommand",
         "herdr-collie.worktree.postCreateCommand",
         "herdr-collie.worktree.copyFiles",
