@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) 2026 Herdr Collie Authors
+ * Licensed under the MIT License.
+ */
 import { expect } from 'chai';
 import * as fs from 'fs';
 import * as path from 'path';
