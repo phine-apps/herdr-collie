@@ -660,5 +660,52 @@ describe('AgentPeekProvider Unit Tests', () => {
                 (mockVscode.window as any).showTextDocument = origShowDoc;
             }
         });
+
+        it('does not delete newer fetchSeq state when an earlier openTextDocument rejects', async () => {
+            (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                const linesIdx = args.indexOf('--lines');
+                const linesVal = linesIdx >= 0 ? args[linesIdx + 1] : '50';
+                callback?.(null, `output (${linesVal})`, '');
+                return {} as any;
+            };
+
+            provider = new AgentPeekProvider();
+            const uri = buildAgentPeekUri('vscode', 'w1:p9');
+            const origOpenDoc = mockVscode.workspace.openTextDocument;
+            let rejectFirstOpen!: (err: Error) => void;
+            let openCallCount = 0;
+
+            (mockVscode.workspace as any).openTextDocument = (targetUri: any) => {
+                openCallCount++;
+                if (openCallCount === 1) {
+                    return new Promise((_, reject) => { rejectFirstOpen = reject; });
+                }
+                return origOpenDoc(targetUri);
+            };
+
+            try {
+                const firstOpen = provider.openPeek('w1:p9', 'vscode', 50);
+                await new Promise(r => setTimeout(r, 10));
+                const secondOpen = provider.openPeek('w1:p9', 'vscode', 200);
+                expect(await secondOpen).to.be.true;
+
+                rejectFirstOpen(new Error('first open failed'));
+                let caught: unknown;
+                try {
+                    await firstOpen;
+                } catch (err) {
+                    caught = err;
+                }
+                expect(caught).to.be.instanceOf(Error);
+
+                const state = provider.getCachedState(uri as any);
+                expect(state).to.exist;
+                expect(state?.lines).to.equal(200);
+                expect(state?.rawOutput).to.equal('output (200)');
+            } finally {
+                (mockVscode.workspace as any).openTextDocument = origOpenDoc;
+            }
+        });
     });
 });

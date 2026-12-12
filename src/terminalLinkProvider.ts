@@ -172,7 +172,7 @@ function parsePathAndLocation(
 
     const suffix = match[2] ?? match[5] ?? '';
     const lineStr = match[3] ?? match[6];
-    const colStr = match[4];
+    const colStr = match[4] ?? match[7];
     const line = lineStr ? Number.parseInt(lineStr, 10) : undefined;
     const column = colStr ? Number.parseInt(colStr, 10) : undefined;
 

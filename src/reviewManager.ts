@@ -1439,8 +1439,12 @@ export async function listReviewCheckpoints(repoRoot: string): Promise<ReviewChe
                     continue;
                 }
                 const hash = parts[1];
+                const idTimestamp = extractCheckpointTimestamp(id);
                 const rawDate = parts[2].split(' ')[0];
-                const timestamp = parseInt(rawDate, 10) * 1000;
+                const gitTimestamp = parseInt(rawDate, 10) * 1000;
+                const timestamp = idTimestamp > 0
+                    ? idTimestamp
+                    : (Number.isFinite(gitTimestamp) ? gitTimestamp : 0);
                 checkpoints.push({
                     id,
                     hash,

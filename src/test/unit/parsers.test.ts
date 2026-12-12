@@ -818,6 +818,38 @@ detached
             expect(integrations[0].command).to.equal('claude');
             expect(integrations[0].state).to.equal('not_installed');
         });
+
+        it('falls back across all panes and ws.cwd when the first workspace pane lacks cwd', () => {
+            const cliWorkspaces = parseWorkspaces(
+                JSON.stringify({
+                    workspaces: [
+                        { workspace_id: 'ws-a', cwd: '/fallback/ws-a' },
+                        { workspace_id: 'ws-b', cwd: '/fallback/ws-b' }
+                    ]
+                }),
+                [
+                    { id: 'p1', name: 'p1', command: '', workspaceId: 'ws-a', cwd: '' },
+                    { id: 'p2', name: 'p2', command: '', workspaceId: 'ws-a', cwd: '/repo/from-second-pane' },
+                    { id: 'p3', name: 'p3', command: '', workspaceId: 'ws-b', cwd: '' }
+                ]
+            );
+            expect(cliWorkspaces[0].cwd).to.equal('/repo/from-second-pane');
+            expect(cliWorkspaces[1].cwd).to.equal('/fallback/ws-b');
+
+            const snapWorkspaces = parseSnapshotWorkspaces({
+                workspaces: [
+                    { workspace_id: 'ws-a', cwd: '/fallback/ws-a' },
+                    { workspace_id: 'ws-b', cwd: '/fallback/ws-b' }
+                ],
+                panes: [
+                    { pane_id: 'p1', workspace_id: 'ws-a', foreground_cwd: '', cwd: '' },
+                    { pane_id: 'p2', workspace_id: 'ws-a', foreground_cwd: '/repo/snap-pane-2' },
+                    { pane_id: 'p3', workspace_id: 'ws-b', foreground_cwd: '', cwd: '' }
+                ]
+            });
+            expect(snapWorkspaces[0].cwd).to.equal('/repo/snap-pane-2');
+            expect(snapWorkspaces[1].cwd).to.equal('/fallback/ws-b');
+        });
     });
 });
 

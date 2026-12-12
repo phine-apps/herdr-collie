@@ -134,6 +134,21 @@ describe('HerdrTerminalLinkProvider Unit Tests', () => {
                 }
             ]);
         });
+
+        it('extracts both line and column from #L<line>C<col> fragments', () => {
+            const line = 'Inspect src/app.ts#L12C7 for details';
+            const candidates = extractPathCandidatesFromLine(line);
+
+            expect(candidates).to.deep.equal([
+                {
+                    startIndex: 'Inspect '.length,
+                    length: 'src/app.ts#L12C7'.length,
+                    rawPath: 'src/app.ts',
+                    line: 12,
+                    column: 7
+                }
+            ]);
+        });
     });
 
     describe('provideTerminalLinks', () => {

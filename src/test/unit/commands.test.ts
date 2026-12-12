@@ -1612,4 +1612,90 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
         expect(clearedTarget).to.be.null;
         expect(updatedDescriptions).to.equal(1);
     });
+
+    it('herdr-collie.sendContext sends full file line range (1..lineCount) when selection is empty', async () => {
+        const repoDir = await createTempGitRepo('main');
+        const filePath = path.join(repoDir, 'sample.ts');
+        const content = 'line 1\nline 2\nline 3\nline 4';
+        fs.writeFileSync(filePath, content, 'utf8');
+        (mockVscode.workspace as any).workspaceFolders = [{ uri: MockUri.file(repoDir) }];
+        (mockVscode.window as any).activeTextEditor = {
+            document: {
+                uri: MockUri.file(filePath),
+                lineCount: 4,
+                getText: () => content
+            },
+            selection: {
+                isEmpty: true,
+                start: { line: 2, character: 0 },
+                end: { line: 2, character: 0 }
+            }
+        };
+
+        const sentPrompts: string[] = [];
+        const fakeContext = { subscriptions: [] } as any;
+        registerContextCommands(fakeContext, createMockCommandContext({
+            sendToHerdr: async (richText) => {
+                sentPrompts.push(richText);
+                return true;
+            }
+        }));
+
+        await registeredHandlers.get('herdr-collie.sendContext')!();
+        expect(sentPrompts).to.have.lengthOf(1);
+        expect(sentPrompts[0]).to.include('1-4');
+    });
+
+    it('herdr-collie.submitReview creates pre-review-submit checkpoint before dispatching (including crystallize) and skips stage/clipboard', async () => {
+        const repoDir = await createTempGitRepo('main');
+        const targetFile = path.join(repoDir, 'app.ts');
+        fs.writeFileSync(targetFile, 'export const v = 1;\n', 'utf8');
+
+        const controller = new HerdrReviewController();
+        const changesProvider = new HerdrReviewChangesProvider(async () => repoDir, 'flat');
+        const origShowQuickPick = mockVscode.window.showQuickPick;
+        const realExecFile = cp.execFile;
+
+        try {
+            const events: string[] = [];
+            (cp as any).execFile = (file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                if (file === 'git' && args[0] === 'update-ref' && args[1]?.startsWith('refs/herdr/checkpoints/') && args[1]?.includes('pre-review-submit')) {
+                    events.push('checkpoint:created');
+                }
+                return (realExecFile as any)(file, args, optionsOrCb, cb);
+            };
+
+            const fakeContext = { subscriptions: [] } as any;
+            registerReviewCommands(fakeContext, createMockCommandContext({
+                reviewController: controller,
+                reviewChangesProvider: changesProvider,
+                resolveMainRepoRoot: async () => repoDir,
+                sendToHerdr: async () => {
+                    events.push('agent:dispatched');
+                    return true;
+                }
+            }));
+
+            // 1. crystallize mode: checkpoint must be created BEFORE agent:dispatched and set as baseCheckpoint
+            controller.addCommentFromEditor(MockUri.file(targetFile) as any, 1, 1, 'Rule fix', 'export const v = 1;', repoDir);
+            (mockVscode.window as any).showQuickPick = async (items: any[]) => items.find(i => i.mode === 'crystallize');
+            await registeredHandlers.get('herdr-collie.submitReview')!();
+            expect(events).to.deep.equal(['checkpoint:created', 'agent:dispatched']);
+            expect(changesProvider.getBaseCheckpoint()?.id).to.include('pre-review-submit');
+
+            // 2. stage mode: must NOT create a checkpoint
+            events.length = 0;
+            changesProvider.setBaseCheckpoint(null);
+            controller.addCommentFromEditor(MockUri.file(targetFile) as any, 1, 1, 'Stage only', 'export const v = 1;', repoDir);
+            (mockVscode.window as any).showQuickPick = async (items: any[]) => items.find(i => i.mode === 'stage');
+            await registeredHandlers.get('herdr-collie.submitReview')!();
+            expect(events).to.deep.equal(['agent:dispatched']);
+            expect(changesProvider.getBaseCheckpoint()).to.be.null;
+        } finally {
+            (mockVscode.window as any).showQuickPick = origShowQuickPick;
+            (cp as any).execFile = realExecFile;
+            controller.dispose();
+            changesProvider.dispose();
+        }
+    });
 });

@@ -10,6 +10,8 @@ import { isWorkspaceTrusted } from './workspaceTrust';
 import { normalizeConfiguredSessionName } from './socketClient';
 
 let originalConfigPathCache: string | null = null;
+let originalEnvConfigPath: string | undefined = undefined;
+let hasCapturedOriginalEnvConfigPath = false;
 
 /**
  * Returns the path to the user's original herdr config.toml.
@@ -32,6 +34,8 @@ export function getOriginalConfigPath(): string {
  */
 export function setOriginalConfigPathForTesting(customPath: string | null) {
     originalConfigPathCache = customPath;
+    originalEnvConfigPath = undefined;
+    hasCapturedOriginalEnvConfigPath = false;
 }
 
 /**
@@ -133,14 +137,31 @@ export function syncHerdrConfig(
         }
 
         if (!hideSidebar) {
-            if (context.environmentVariableCollection) {
-                context.environmentVariableCollection.delete('HERDR_CONFIG_PATH');
-            }
-            if (process.env['HERDR_CONFIG_PATH']?.includes('herdr_config_embedded.toml')) {
-                delete process.env['HERDR_CONFIG_PATH'];
+            if (originalEnvConfigPath !== undefined) {
+                if (context.environmentVariableCollection) {
+                    context.environmentVariableCollection.replace('HERDR_CONFIG_PATH', originalEnvConfigPath);
+                }
+                if (process.env['HERDR_CONFIG_PATH']?.includes('herdr_config_embedded.toml')) {
+                    process.env['HERDR_CONFIG_PATH'] = originalEnvConfigPath;
+                }
+            } else {
+                if (context.environmentVariableCollection) {
+                    context.environmentVariableCollection.delete('HERDR_CONFIG_PATH');
+                }
+                if (process.env['HERDR_CONFIG_PATH']?.includes('herdr_config_embedded.toml')) {
+                    delete process.env['HERDR_CONFIG_PATH'];
+                }
             }
             reloadConfigForSessions(sessionNames, vscodeModule);
             return undefined;
+        }
+
+        if (!hasCapturedOriginalEnvConfigPath) {
+            const currentEnv = process.env['HERDR_CONFIG_PATH'];
+            originalEnvConfigPath = currentEnv && !currentEnv.includes('herdr_config_embedded.toml')
+                ? currentEnv
+                : undefined;
+            hasCapturedOriginalEnvConfigPath = true;
         }
 
         const origPath = getOriginalConfigPath();
