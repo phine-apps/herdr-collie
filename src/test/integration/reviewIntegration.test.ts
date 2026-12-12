@@ -637,4 +637,58 @@ describe('Integrated Review & Diff-to-Prompt Integration Tests (P3)', function()
             fs.rmSync(wtPath, { recursive: true, force: true });
         }
     });
+
+    it('removes files that were unstaged-deleted at checkpoint time and recreated by an agent on rollback (both cleanUntracked true and false)', async () => {
+        const configFile = path.join(tempRepoDir, 'config.ts');
+        // Unstaged delete of tracked config.ts before creating checkpoint
+        fs.unlinkSync(configFile);
+        const cp = await createReviewCheckpoint(tempRepoDir, 'unstaged-delete-cp');
+        expect(cp).to.not.be.null;
+
+        // 1. Agent recreates config.ts -> rollback with default cleanUntracked: true must delete it again
+        fs.writeFileSync(configFile, 'export const recreated = true;\n', 'utf8');
+        const okClean = await rollbackReviewCheckpoint(tempRepoDir, `refs/herdr/checkpoints/${cp!.id}`, { cleanUntracked: true });
+        expect(okClean).to.be.true;
+        expect(fs.existsSync(configFile)).to.be.false;
+
+        // 2. Agent recreates config.ts and creates an unrelated untracked file -> rollback with cleanUntracked: false
+        //    must still remove recreated config.ts while preserving the unrelated untracked file
+        fs.writeFileSync(configFile, 'export const recreatedAgain = true;\n', 'utf8');
+        const keepUntracked = path.join(tempRepoDir, 'keep-me.txt');
+        fs.writeFileSync(keepUntracked, 'do not delete\n', 'utf8');
+
+        const okNoClean = await rollbackReviewCheckpoint(tempRepoDir, `refs/herdr/checkpoints/${cp!.id}`, { cleanUntracked: false });
+        expect(okNoClean).to.be.true;
+        expect(fs.existsSync(configFile)).to.be.false;
+        expect(fs.existsSync(keepUntracked)).to.be.true;
+    });
+
+    it('uses baseCheckpoint in HerdrReviewChangesProvider.getChildren() in Current Workspace mode', async () => {
+        const authFile = path.join(tempRepoDir, 'auth.ts');
+        const configFile = path.join(tempRepoDir, 'config.ts');
+
+        // Pre-checkpoint uncommitted edit to config.ts
+        fs.writeFileSync(configFile, 'export const config = { port: 7070 };\n', 'utf8');
+        const cp = await createReviewCheckpoint(tempRepoDir, 'current-ws-base');
+        expect(cp).to.not.be.null;
+
+        // Commit a post-checkpoint change to auth.ts (so HEAD diff no longer shows auth.ts, but checkpoint diff does)
+        fs.writeFileSync(authFile, 'export const authV2 = true;\n', 'utf8');
+        await runGitCmd(['add', 'auth.ts'], tempRepoDir);
+        await runGitCmd(['commit', '-m', 'feat: post-checkpoint commit'], tempRepoDir);
+
+        const provider = new HerdrReviewChangesProvider(async () => tempRepoDir, 'flat');
+        try {
+            // Without baseCheckpoint: HEAD-based -> only uncommitted config.ts appears
+            const headItems = await provider.getChildren();
+            expect(headItems.map(i => i.change.filePath)).to.deep.equal(['config.ts']);
+
+            // With baseCheckpoint: checkpoint-based -> post-checkpoint committed auth.ts appears, unchanged config.ts does not
+            provider.setBaseCheckpoint(cp!);
+            const cpItems = await provider.getChildren();
+            expect(cpItems.map(i => i.change.filePath)).to.deep.equal(['auth.ts']);
+        } finally {
+            provider.dispose();
+        }
+    });
 });

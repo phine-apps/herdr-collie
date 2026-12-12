@@ -290,15 +290,27 @@ export function registerWorktreeCommands(context: vscode.ExtensionContext, ctx: 
                     });
                 });
             }
-            const removedNormPath = normalizePathForComparison(safeRealPath(targetPath));
+            const removedRealPath = safeRealPath(targetPath);
+            const activeReviewTargetBeforeRemove = ctx.reviewChangesProvider?.getReviewTarget?.();
+            const activeReviewRealPathBeforeRemove = activeReviewTargetBeforeRemove?.worktreePath
+                ? safeRealPath(activeReviewTargetBeforeRemove.worktreePath)
+                : undefined;
             await removeWorktree(repoRoot, targetPath, true);
             const activeReviewTarget = ctx.reviewChangesProvider?.getReviewTarget?.();
-            if (
-                activeReviewTarget?.worktreePath &&
-                normalizePathForComparison(safeRealPath(activeReviewTarget.worktreePath)) === removedNormPath
-            ) {
-                ctx.reviewChangesProvider.setReviewTarget(null);
-                ctx.updateTreeViewDescriptions();
+            if (activeReviewTarget?.worktreePath) {
+                const isSameReviewTarget =
+                    activeReviewTargetBeforeRemove?.worktreePath === activeReviewTarget.worktreePath &&
+                    activeReviewRealPathBeforeRemove !== undefined;
+                const currentReviewPath = isSameReviewTarget
+                    ? activeReviewRealPathBeforeRemove
+                    : safeRealPath(activeReviewTarget.worktreePath);
+                if (
+                    isSameOrSubPath(currentReviewPath, removedRealPath) ||
+                    isSameOrSubPath(activeReviewTarget.worktreePath, targetPath)
+                ) {
+                    ctx.reviewChangesProvider.setReviewTarget(null);
+                    ctx.updateTreeViewDescriptions();
+                }
             }
             vscode.window.showInformationMessage(l10n.t("Worktree '{0}' removed.", targetLabel));
             ctx.refreshAllProviders();

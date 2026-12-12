@@ -1573,4 +1573,43 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
             (mockVscode.window as any).showWarningMessage = origShowWarning;
         }
     });
+
+    it('herdr-collie.removeWorktree clears activeReviewTarget even when worktreePath uses a symlink alias', async () => {
+        const mainRepoDir = await createTempGitRepo('main');
+        const wtPath = resolveWorktreePath(mainRepoDir, 'feat/symlink-review-clear', 'sibling');
+        tempDirs.push(wtPath);
+        await createWorktree(mainRepoDir, 'feat/symlink-review-clear', wtPath, 'main');
+
+        const symlinkDir = path.join(path.dirname(wtPath), `symlink-${path.basename(wtPath)}`);
+        fs.symlinkSync(wtPath, symlinkDir);
+        tempDirs.push(symlinkDir);
+
+        let clearedTarget: any = 'NOT_CALLED';
+        let updatedDescriptions = 0;
+        const fakeContext = { subscriptions: [] } as any;
+        registerWorktreeCommands(fakeContext, createMockCommandContext({
+            reviewChangesProvider: {
+                getReviewTarget: () => ({
+                    kind: 'worktree',
+                    worktreePath: symlinkDir,
+                    repoRoot: mainRepoDir,
+                    branchName: 'feat/symlink-review-clear',
+                    baseBranch: 'main',
+                    label: 'feat/symlink-review-clear'
+                }),
+                setReviewTarget: (val: any) => { clearedTarget = val; }
+            } as any,
+            updateTreeViewDescriptions: () => { updatedDescriptions++; }
+        }));
+
+        mockState.warningMessageResponse = 'Remove Worktree';
+        await registeredHandlers.get('herdr-collie.removeWorktree')!({
+            cwd: wtPath,
+            label: 'feat/symlink-review-clear'
+        });
+
+        expect(fs.existsSync(wtPath)).to.be.false;
+        expect(clearedTarget).to.be.null;
+        expect(updatedDescriptions).to.equal(1);
+    });
 });

@@ -397,7 +397,7 @@ export async function resolveMainRepoRootFromPath(targetPath?: string): Promise<
     }
     try {
         const worktrees = await listGitWorktrees(topLevel);
-        const mainWt = worktrees.find(w => w.isMain);
+        const mainWt = worktrees.find(w => w.isMain && !w.bare);
         if (mainWt?.worktree) {
             return mainWt.worktree;
         }
@@ -723,6 +723,32 @@ export async function removeWorktree(
 }
 
 /**
+ * Best-effort rollback of a newly created worktree (and its newly created branch, if applicable)
+ * when a subsequent provisioning step fails.
+ */
+export async function rollbackCreatedWorktree(
+    repoRoot: string,
+    worktreePath: string,
+    branchName?: string,
+    deleteBranch: boolean = false
+): Promise<void> {
+    try {
+        await removeWorktree(repoRoot, worktreePath, true);
+    } catch {
+        try {
+            if (fs.existsSync(worktreePath)) {
+                fs.rmSync(worktreePath, { recursive: true, force: true });
+            }
+        } catch {}
+        await runGitCmd(['worktree', 'prune'], repoRoot).catch(() => {});
+    }
+
+    if (deleteBranch && branchName && validateBranchName(branchName) === null) {
+        await runGitCmd(['branch', '-D', '--', branchName], repoRoot).catch(() => {});
+    }
+}
+
+/**
  * Merges a worktree branch into the active branch of current repo
  */
 export async function mergeWorktreeBranch(repoRoot: string, branchName: string): Promise<string> {
@@ -1031,7 +1057,7 @@ export async function collectWorktreeScorecardMap(
         const worktrees = await listGitWorktrees(repoRoot).catch(() => [] as GitWorktreeInfo[]);
         const realRepoRoot = fs.existsSync(repoRoot) ? fs.realpathSync(repoRoot) : repoRoot;
         const mainWt = worktrees.find(
-            w => w.isMain || (fs.existsSync(w.worktree) && fs.realpathSync(w.worktree) === realRepoRoot)
+            w => !w.bare && (w.isMain || (fs.existsSync(w.worktree) && fs.realpathSync(w.worktree) === realRepoRoot))
         );
         baseBranchHint =
             mainWt?.head ||
@@ -2294,6 +2320,7 @@ export async function launchWorktreeAgentWizard(
         title: l10n.t("Spawning Herdr Swarm Agent on '{0}'...", branchName),
         cancellable: false
     }, async (progress) => {
+        const branchCreatedByUs = !branches.includes(branchName);
         progress.report({ message: l10n.t('Creating Git Worktree...') });
         try {
             await createWorktree(repoRoot, branchName, worktreePath, selectedBase.branchName);
@@ -2305,11 +2332,17 @@ export async function launchWorktreeAgentWizard(
         const bootstrapOpts = getWorktreeBootstrapOptions();
         if ((bootstrapOpts.copyFiles && bootstrapOpts.copyFiles.length > 0) || bootstrapOpts.postCreateCommand) {
             progress.report({ message: l10n.t('Bootstrapping worktree environment...') });
-            const bootRes = await bootstrapWorktreeEnvironment(repoRoot, worktreePath, bootstrapOpts);
-            if (bootRes.warnings.length > 0) {
-                vscode.window.showWarningMessage(
-                    l10n.t('Worktree created with setup warnings: {0}', bootRes.warnings.join('; '))
-                );
+            try {
+                const bootRes = await bootstrapWorktreeEnvironment(repoRoot, worktreePath, bootstrapOpts);
+                if (bootRes.warnings.length > 0) {
+                    vscode.window.showWarningMessage(
+                        l10n.t('Worktree created with setup warnings: {0}', bootRes.warnings.join('; '))
+                    );
+                }
+            } catch (err: unknown) {
+                await rollbackCreatedWorktree(repoRoot, worktreePath, branchName, branchCreatedByUs);
+                vscode.window.showErrorMessage(l10n.t('Failed to create Git Worktree: {0}', getErrorMessage(err)));
+                return;
             }
         }
 
@@ -2329,6 +2362,7 @@ export async function launchWorktreeAgentWizard(
             targetWorkspaceId = wsResult.workspaceId;
             targetPaneId = wsResult.rootPaneId;
         } catch (err: unknown) {
+            await rollbackCreatedWorktree(repoRoot, worktreePath, branchName, branchCreatedByUs);
             vscode.window.showErrorMessage(l10n.t('Failed to create Herdr Workspace: {0}', getErrorMessage(err)));
             return;
         }

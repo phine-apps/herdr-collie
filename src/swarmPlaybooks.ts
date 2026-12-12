@@ -26,6 +26,7 @@ import {
     getWorktreeBootstrapOptions,
     listGitBranches,
     resolveWorktreePath,
+    rollbackCreatedWorktree,
     sanitizeAgentName,
     sanitizeBranchSlug,
     splitHerdrPane,
@@ -113,6 +114,7 @@ export interface PlaybookExecutionDeps {
     createHerdrWorkspaceFn?: (options: CreateHerdrWorkspaceOptions) => Promise<CreateHerdrWorkspaceResult>;
     splitHerdrPaneFn?: (options: SplitHerdrPaneOptions) => Promise<string>;
     startAgentInPaneFn?: (options: StartAgentInPaneOptions) => Promise<StartAgentInPaneResult>;
+    rollbackWorktreeFn?: (repoRoot: string, worktreePath: string, branchName?: string, deleteBranch?: boolean) => Promise<void>;
 }
 
 /**
@@ -509,6 +511,7 @@ export async function executeBestOfNPlaybook(options: {
     const bootstrapWt = deps.bootstrapWorktreeFn || bootstrapWorktreeEnvironment;
     const createWs = deps.createHerdrWorkspaceFn || createHerdrWorkspace;
     const startAgent = deps.startAgentInPaneFn || startAgentInPane;
+    const rollbackWt = deps.rollbackWorktreeFn || rollbackCreatedWorktree;
     const resolvedBootstrapOpts = bootstrapOptions ?? getWorktreeBootstrapOptions();
     const shouldBootstrap =
         Boolean(deps.bootstrapWorktreeFn) ||
@@ -528,8 +531,13 @@ export async function executeBestOfNPlaybook(options: {
             message: l10n.t('Launching candidate {0}/{1} ({2})...', cand.index, cand.total, cand.branchName)
         });
 
+        let worktreeCreated = false;
+        let branchCreatedByUs = false;
         try {
+            const existingBranches = await listGitBranches(repoRoot);
+            branchCreatedByUs = !existingBranches.includes(cand.branchName);
             await createWt(repoRoot, cand.branchName, cand.worktreePath, baseBranch);
+            worktreeCreated = true;
             if (shouldBootstrap) {
                 progress?.report({ message: l10n.t('Bootstrapping worktree environment...') });
                 const bootRes = await bootstrapWt(repoRoot, cand.worktreePath, resolvedBootstrapOpts);
@@ -585,6 +593,9 @@ export async function executeBestOfNPlaybook(options: {
                 warnings
             });
         } catch (err: any) {
+            if (worktreeCreated) {
+                await rollbackWt(repoRoot, cand.worktreePath, cand.branchName, branchCreatedByUs);
+            }
             failures.push({
                 role: `candidate-${cand.index}`,
                 agentName: cand.agentName,
@@ -636,6 +647,7 @@ export async function executeImplementReviewPlaybook(options: {
     const createWs = deps.createHerdrWorkspaceFn || createHerdrWorkspace;
     const splitPane = deps.splitHerdrPaneFn || splitHerdrPane;
     const startAgent = deps.startAgentInPaneFn || startAgentInPane;
+    const rollbackWt = deps.rollbackWorktreeFn || rollbackCreatedWorktree;
     const resolvedBootstrapOpts = bootstrapOptions ?? getWorktreeBootstrapOptions();
     const shouldBootstrap =
         Boolean(deps.bootstrapWorktreeFn) ||
@@ -647,11 +659,16 @@ export async function executeImplementReviewPlaybook(options: {
     const warnings: string[] = [];
 
     let ws: CreateHerdrWorkspaceResult;
+    let worktreeCreated = false;
+    let branchCreatedByUs = false;
     try {
         if (plan.topology === 'new-worktree' && plan.branchName) {
             ensureWorktreesDirIfNeeded(repoRoot, locationPref);
             progress?.report({ message: l10n.t('Creating Git Worktree...') });
+            const existingBranches = await listGitBranches(repoRoot);
+            branchCreatedByUs = !existingBranches.includes(plan.branchName);
             await createWt(repoRoot, plan.branchName, plan.worktreePath, plan.baseBranch);
+            worktreeCreated = true;
             if (shouldBootstrap) {
                 progress?.report({ message: l10n.t('Bootstrapping worktree environment...') });
                 const bootRes = await bootstrapWt(repoRoot, plan.worktreePath, resolvedBootstrapOpts);
@@ -670,6 +687,9 @@ export async function executeImplementReviewPlaybook(options: {
             socketClient
         });
     } catch (err: any) {
+        if (worktreeCreated && plan.branchName) {
+            await rollbackWt(repoRoot, plan.worktreePath, plan.branchName, branchCreatedByUs);
+        }
         return {
             playbook: 'implement-review',
             launched: [],
