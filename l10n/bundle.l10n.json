@@ -47,6 +47,7 @@
   "Herdr Collie: No workspace active\nClick to select workspace": "Herdr Collie: No workspace active\nClick to select workspace",
   "Herdr Workspace: {0} Active": "Herdr Workspace: {0} Active",
   "**Branch**: `{0}` (Git Worktree)": "**Branch**: `{0}` (Git Worktree)",
+  "**Branch**: `{0}`": "**Branch**: `{0}`",
   "**VS Code Window**: Matches active project": "**VS Code Window**: Matches active project",
   "**Active Agents**: {0}": "**Active Agents**: {0}",
   "Click to switch or focus workspace (Ctrl+Alt+H W)": "Click to switch or focus workspace (Ctrl+Alt+H W)",

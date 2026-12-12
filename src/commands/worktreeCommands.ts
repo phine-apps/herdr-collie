@@ -328,18 +328,21 @@ export function registerWorktreeCommands(context: vscode.ExtensionContext, ctx: 
         }
 
         let worktreePath = item?.cwd;
-        let branchName = item?.branchName;
+        let branchName = item?.branchName && item.branchName !== 'HEAD' ? item.branchName : undefined;
 
         if (!worktreePath || !branchName) {
             const activeReview = ctx.reviewChangesProvider.getReviewTarget();
             if (activeReview?.kind === 'worktree' && (!item || item.cwd === activeReview.worktreePath)) {
                 worktreePath = activeReview.worktreePath;
-                branchName = activeReview.branchName;
+                branchName = activeReview.branchName && activeReview.branchName !== 'HEAD'
+                    ? activeReview.branchName
+                    : undefined;
             }
         }
 
         if (worktreePath && !branchName) {
-            branchName = await getCurrentGitBranch(worktreePath).catch(() => undefined);
+            const detectedBranch = await getCurrentGitBranch(worktreePath).catch(() => undefined);
+            branchName = detectedBranch && detectedBranch !== 'HEAD' ? detectedBranch : undefined;
         }
 
         let worktreesCache: Awaited<ReturnType<typeof listGitWorktrees>> | undefined;

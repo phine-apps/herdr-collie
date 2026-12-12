@@ -188,6 +188,8 @@ export function registerReviewCommands(context: vscode.ExtensionContext, ctx: Co
 
         if (delivered && preSubmitCheckpoint) {
             ctx.reviewChangesProvider.setBaseCheckpoint(preSubmitCheckpoint);
+        } else if (!delivered && preSubmitCheckpoint && repoRoot) {
+            await deleteReviewCheckpoint(repoRoot, preSubmitCheckpoint.id).catch(() => {});
         }
     });
 

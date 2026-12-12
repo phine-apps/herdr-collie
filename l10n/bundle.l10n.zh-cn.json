@@ -47,6 +47,7 @@
   "Herdr Collie: No workspace active\nClick to select workspace": "Herdr Collie: 没有活跃的工作区\n点击选择工作区",
   "Herdr Workspace: {0} Active": "Herdr 工作区: {0} 活跃",
   "**Branch**: `{0}` (Git Worktree)": "**分支**: `{0}` (Git Worktree)",
+  "**Branch**: `{0}`": "**分支**: `{0}`",
   "**VS Code Window**: Matches active project": "**VS Code 窗口**: 与当前项目匹配",
   "**Active Agents**: {0}": "**活跃智能体**: {0}",
   "Click to switch or focus workspace (Ctrl+Alt+H W)": "点击切换或聚焦工作区 (Ctrl+Alt+H W)",
