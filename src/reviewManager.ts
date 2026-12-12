@@ -955,6 +955,7 @@ export class HerdrReviewChangesProvider implements vscode.TreeDataProvider<Revie
     private reviewTarget: ReviewTarget | null = null;
     private resolvedTargetBaseRef: string = 'HEAD';
     private resolvedTargetBaseLabel: string = 'HEAD';
+    private refreshSequence = 0;
 
     constructor(
         private readonly getRepoRoot: () => Promise<string | null>,
@@ -1038,6 +1039,7 @@ export class HerdrReviewChangesProvider implements vscode.TreeDataProvider<Revie
     }
 
     public refresh(): void {
+        this.refreshSequence++;
         this._onDidChangeTreeData.fire();
     }
 
@@ -1062,46 +1064,64 @@ export class HerdrReviewChangesProvider implements vscode.TreeDataProvider<Revie
             return [restrictedItem as ReviewChangeTreeItem];
         }
 
-        if (this.reviewTarget && this.reviewTarget.kind === 'worktree') {
-            const wtPath = this.reviewTarget.worktreePath;
+        const seq = ++this.refreshSequence;
+        const target = this.reviewTarget;
+        const checkpoint = this.baseCheckpoint;
+        const viewMode = this.viewMode;
+
+        if (target && target.kind === 'worktree') {
+            const wtPath = target.worktreePath;
             if (!wtPath) return [];
 
-            if (this.baseCheckpoint && validateCheckpointRef(this.baseCheckpoint.hash)) {
-                this.resolvedTargetBaseRef = this.baseCheckpoint.hash;
-                this.resolvedTargetBaseLabel = this.baseCheckpoint.id;
+            let effectiveBaseRef: string;
+            if (checkpoint && validateCheckpointRef(checkpoint.hash)) {
+                effectiveBaseRef = checkpoint.hash;
+                this.resolvedTargetBaseRef = checkpoint.hash;
+                this.resolvedTargetBaseLabel = checkpoint.id;
             } else {
                 const resolved = await resolveWorktreeMergeBase(
                     wtPath,
-                    this.reviewTarget.baseBranch,
-                    this.reviewTarget.branchName
+                    target.baseBranch,
+                    target.branchName
                 );
+                if (seq !== this.refreshSequence || this.reviewTarget !== target || this.baseCheckpoint !== checkpoint) {
+                    return [];
+                }
+                effectiveBaseRef = resolved.baseRef;
                 this.resolvedTargetBaseRef = resolved.baseRef;
                 this.resolvedTargetBaseLabel = resolved.baseLabel;
-                if (resolved.baseBranch && !this.reviewTarget.baseBranch) {
-                    this.reviewTarget.baseBranch = resolved.baseBranch;
+                if (resolved.baseBranch && !target.baseBranch) {
+                    target.baseBranch = resolved.baseBranch;
                 }
             }
 
-            const changes = await getWorktreeChangedFiles(wtPath, this.resolvedTargetBaseRef);
-            if (this.viewMode === 'flat') {
+            const changes = await getWorktreeChangedFiles(wtPath, effectiveBaseRef);
+            if (seq !== this.refreshSequence || this.reviewTarget !== target) {
+                return [];
+            }
+            if (viewMode === 'flat') {
                 return changes.map(c => new ReviewChangeTreeItem(c, wtPath, 'flat'));
             }
             return buildReviewChangeTree(changes, wtPath);
         }
 
         const repoRoot = await this.getRepoRoot();
-        if (!repoRoot) return [];
+        if (!repoRoot || seq !== this.refreshSequence || this.reviewTarget !== target) return [];
 
-        const changes = (this.baseCheckpoint && validateCheckpointRef(this.baseCheckpoint.hash))
-            ? await getWorktreeChangedFiles(repoRoot, this.baseCheckpoint.hash)
+        const changes = (checkpoint && validateCheckpointRef(checkpoint.hash))
+            ? await getWorktreeChangedFiles(repoRoot, checkpoint.hash)
             : await getRepoChangedFiles(repoRoot);
-        if (this.viewMode === 'flat') {
+        if (seq !== this.refreshSequence || this.reviewTarget !== target) {
+            return [];
+        }
+        if (viewMode === 'flat') {
             return changes.map(c => new ReviewChangeTreeItem(c, repoRoot, 'flat'));
         }
         return buildReviewChangeTree(changes, repoRoot);
     }
 
     public dispose(): void {
+        this.refreshSequence++;
         this._onDidChangeTreeData.dispose();
     }
 }

@@ -812,7 +812,7 @@ export async function sendPromptToHerdr(params: {
             }
         }
         return await new Promise<boolean>((resolve) => {
-            execHerdr([...sessionArgs, 'pane', 'send-text', target, richText], { cwd }, (error) => {
+            execHerdr([...sessionArgs, 'pane', 'send-text', '--', target, richText], { cwd }, (error) => {
                 if (error) {
                     vscode.window.showErrorMessage(l10n.t('Failed to send: {0}', error.message));
                     resolve(false);
@@ -840,10 +840,10 @@ export async function sendPromptToHerdr(params: {
     }
 
     return await new Promise<boolean>((resolve) => {
-        execHerdr([...sessionArgs, 'agent', 'prompt', target, richText], { cwd }, (error) => {
+        execHerdr([...sessionArgs, 'agent', 'prompt', '--', target, richText], { cwd }, (error) => {
             if (error) {
                 if (error.message && error.message.includes('agent_not_found')) {
-                    execHerdr([...sessionArgs, 'pane', 'send-text', target, richText], { cwd }, (fbError) => {
+                    execHerdr([...sessionArgs, 'pane', 'send-text', '--', target, richText], { cwd }, (fbError) => {
                         if (fbError) {
                             vscode.window.showErrorMessage(l10n.t('Failed to send: {0}', fbError.message));
                             resolve(false);

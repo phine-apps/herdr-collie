@@ -1142,9 +1142,9 @@ export class AgentHUD implements vscode.Disposable {
         const session = sessionOverride ?? this.getSessionName();
         const sessionArgs = session ? ['--session', session] : [];
         return new Promise<boolean>((resolve) => {
-            execHerdr([...sessionArgs, 'agent', 'prompt', agentId, prompt], { cwd }, (err) => {
+            execHerdr([...sessionArgs, 'agent', 'prompt', '--', agentId, prompt], { cwd }, (err) => {
                 if (err) {
-                    execHerdr([...sessionArgs, 'pane', 'send-text', agentId, prompt], { cwd }, (fbErr) => {
+                    execHerdr([...sessionArgs, 'pane', 'send-text', '--', agentId, prompt], { cwd }, (fbErr) => {
                         resolve(!fbErr);
                     });
                 } else {
@@ -1181,7 +1181,7 @@ export class AgentHUD implements vscode.Disposable {
         const session = sessionOverride ?? this.getSessionName();
         const sessionArgs = session ? ['--session', session] : [];
         return await new Promise<boolean>((resolve) => {
-            execHerdr([...sessionArgs, 'pane', 'send-keys', agentId, ...keys], undefined, (err) => {
+            execHerdr([...sessionArgs, 'pane', 'send-keys', '--', agentId, ...keys], undefined, (err) => {
                 resolve(!err);
             });
         });
@@ -1212,13 +1212,13 @@ export class AgentHUD implements vscode.Disposable {
         const sessionArgs = session ? ['--session', session] : [];
         const keyArgs = keys && keys.length > 0 ? keys : [];
         return await new Promise<boolean>((resolve) => {
-            execHerdr([...sessionArgs, 'pane', 'send-text', agentId, text], (err) => {
+            execHerdr([...sessionArgs, 'pane', 'send-text', '--', agentId, text], (err) => {
                 if (err) {
                     resolve(false);
                     return;
                 }
                 if (keyArgs.length > 0) {
-                    execHerdr([...sessionArgs, 'pane', 'send-keys', agentId, ...keyArgs], undefined, (keyErr) => {
+                    execHerdr([...sessionArgs, 'pane', 'send-keys', '--', agentId, ...keyArgs], undefined, (keyErr) => {
                         resolve(!keyErr);
                     });
                 } else {

@@ -428,10 +428,10 @@ export async function sendPromptToAgent(
 
     return new Promise<boolean>((resolve) => {
         const sessionArgs = sessionName ? ['--session', sessionName] : [];
-        execHerdr([...sessionArgs, 'agent', 'prompt', agentId, prompt], { cwd }, (err) => {
+        execHerdr([...sessionArgs, 'agent', 'prompt', '--', agentId, prompt], { cwd }, (err) => {
             if (err) {
                 // If agent prompt fails with agent_not_found, try pane send-text
-                execHerdr([...sessionArgs, 'pane', 'send-text', agentId, prompt], { cwd }, (fbErr) => {
+                execHerdr([...sessionArgs, 'pane', 'send-text', '--', agentId, prompt], { cwd }, (fbErr) => {
                     resolve(!fbErr);
                 });
             } else {
