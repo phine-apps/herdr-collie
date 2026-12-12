@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { runGitCmd } from '../../executors';
+import { safeRealPath } from '../../formatters';
 import {
     getRepoRoot,
     listGitWorktrees,
@@ -64,7 +65,7 @@ describe('Smart Swarm & Git Worktree Integration Tests (W-01 ~ W-06, A-02, A-05)
     describe('Repository and Branch Inspection', () => {
         it('identifies repository root directory accurately', async () => {
             const root = await getRepoRoot(mainRepoDir);
-            expect(root).to.equal(fs.realpathSync(mainRepoDir));
+            expect(root).to.equal(safeRealPath(mainRepoDir));
         });
 
         it('returns null when querying a non-git directory (A-02)', async () => {
@@ -103,7 +104,7 @@ describe('Smart Swarm & Git Worktree Integration Tests (W-01 ~ W-06, A-02, A-05)
 
             const createdWt = worktrees.find(w => w.branch === branchName);
             expect(createdWt).to.not.be.undefined;
-            expect(fs.realpathSync(createdWt!.worktree)).to.equal(fs.realpathSync(worktreePath));
+            expect(safeRealPath(createdWt!.worktree)).to.equal(safeRealPath(worktreePath));
         });
 
         it('creates a worktree in .worktrees subfolder when configured', async () => {
@@ -314,8 +315,8 @@ describe('Smart Swarm & Git Worktree Integration Tests (W-01 ~ W-06, A-02, A-05)
             await createWorktree(mainRepoDir, branchName, worktreePath, 'main');
 
             // git rev-parse inside the linked worktree returns worktreePath, whereas resolveMainRepositoryRoot must return mainRepoDir
-            const realWorktreePath = fs.realpathSync(worktreePath);
-            const realMainRepoDir = fs.realpathSync(mainRepoDir);
+            const realWorktreePath = safeRealPath(worktreePath);
+            const realMainRepoDir = safeRealPath(mainRepoDir);
             const toplevel = await getRepoRoot(worktreePath);
             expect(toplevel).to.equal(realWorktreePath);
 
@@ -378,8 +379,8 @@ describe('Smart Swarm & Git Worktree Integration Tests (W-01 ~ W-06, A-02, A-05)
             await runGitCmd(['worktree', 'add', '-b', 'feat/from-bare', linkedWt, 'main'], bareDir);
             try {
                 const resolved = await resolveMainRepoRootFromPath(linkedWt);
-                expect(resolved).to.equal(fs.realpathSync(linkedWt));
-                expect(resolved).to.not.equal(fs.realpathSync(bareDir));
+                expect(resolved).to.equal(safeRealPath(linkedWt));
+                expect(resolved).to.not.equal(safeRealPath(bareDir));
             } finally {
                 await runGitCmd(['worktree', 'remove', '--force', linkedWt], bareDir).catch(() => {});
             }

@@ -29,6 +29,7 @@ import {
     formatCodeFence,
     formatGitHubIssueTaskPrompt,
     GitHubIssueSummary,
+    safeRealPath,
     stripTerminalControlSequences
 } from './formatters';
 
@@ -512,15 +513,6 @@ function isPathInsideRoot(rootDir: string, candidatePath: string): boolean {
     return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-function safeRealpathOrResolve(targetPath: string): string {
-    const resolved = path.resolve(targetPath);
-    try {
-        return fs.realpathSync(resolved);
-    } catch {
-        return resolved;
-    }
-}
-
 /**
  * Bootstraps a newly created Git worktree by copying configured untracked files (e.g. `.env*`)
  * from `repoRoot` and optionally running `postCreateCommand` in `worktreePath`.
@@ -536,8 +528,8 @@ export async function bootstrapWorktreeEnvironment(
     const warnings: string[] = [];
 
     const copyFiles = options?.copyFiles ?? DEFAULT_WORKTREE_COPY_FILES;
-    const realRepoRoot = safeRealpathOrResolve(repoRoot);
-    const realWorktreeRoot = safeRealpathOrResolve(worktreePath);
+    const realRepoRoot = safeRealPath(repoRoot);
+    const realWorktreeRoot = safeRealPath(worktreePath);
     const seen = new Set<string>();
 
     for (const rawEntry of copyFiles) {
@@ -582,7 +574,9 @@ export async function bootstrapWorktreeEnvironment(
 
         let realSrc: string;
         try {
-            realSrc = fs.realpathSync(srcCandidate);
+            realSrc = typeof fs.realpathSync.native === 'function'
+                ? fs.realpathSync.native(srcCandidate)
+                : fs.realpathSync(srcCandidate);
             if (!isPathInsideRoot(realRepoRoot, realSrc)) {
                 skippedFiles.push(normalizedRel);
                 warnings.push(l10n.t('Skipped unsafe path: {0}', trimmed));
@@ -627,7 +621,7 @@ export async function bootstrapWorktreeEnvironment(
             if (parent === probeDir) break;
             probeDir = parent;
         }
-        const realProbeDir = safeRealpathOrResolve(probeDir);
+        const realProbeDir = safeRealPath(probeDir);
         if (realProbeDir !== realWorktreeRoot && !isPathInsideRoot(realWorktreeRoot, realProbeDir)) {
             skippedFiles.push(normalizedRel);
             warnings.push(l10n.t('Skipped unsafe path: {0}', trimmed));
@@ -636,7 +630,7 @@ export async function bootstrapWorktreeEnvironment(
 
         try {
             fs.mkdirSync(destDir, { recursive: true });
-            const realDestDir = safeRealpathOrResolve(destDir);
+            const realDestDir = safeRealPath(destDir);
             if (realDestDir !== realWorktreeRoot && !isPathInsideRoot(realWorktreeRoot, realDestDir)) {
                 skippedFiles.push(normalizedRel);
                 warnings.push(l10n.t('Skipped unsafe path: {0}', trimmed));
@@ -1058,9 +1052,9 @@ export async function collectWorktreeScorecardMap(
     let baseBranchHint = rawBranch && rawBranch !== 'HEAD' ? rawBranch : undefined;
     if (!baseBranchHint) {
         const worktrees = await listGitWorktrees(repoRoot).catch(() => [] as GitWorktreeInfo[]);
-        const realRepoRoot = fs.existsSync(repoRoot) ? fs.realpathSync(repoRoot) : repoRoot;
+        const realRepoRoot = safeRealPath(repoRoot);
         const mainWt = worktrees.find(
-            w => !w.bare && (w.isMain || (fs.existsSync(w.worktree) && fs.realpathSync(w.worktree) === realRepoRoot))
+            w => !w.bare && (w.isMain || (fs.existsSync(w.worktree) && safeRealPath(w.worktree) === realRepoRoot))
         );
         baseBranchHint =
             mainWt?.head ||

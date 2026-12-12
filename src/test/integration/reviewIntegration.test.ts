@@ -36,6 +36,7 @@ describe('Integrated Review & Diff-to-Prompt Integration Tests (P3)', function()
         await runGitCmd(['init', '-b', 'main'], tempRepoDir);
         await runGitCmd(['config', 'user.name', 'Review Tester'], tempRepoDir);
         await runGitCmd(['config', 'user.email', 'review@example.com'], tempRepoDir);
+        await runGitCmd(['config', 'core.autocrlf', 'false'], tempRepoDir);
 
         // Create sample source files
         const authFile = path.join(tempRepoDir, 'auth.ts');

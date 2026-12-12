@@ -16,7 +16,7 @@ import {
     getCurrentGitBranch,
     listGitWorktrees
 } from './worktreeManager';
-import { findAgentForWorktree, isSameOrSubPath } from './formatters';
+import { findAgentForWorktree, isSameOrSubPath, safeRealPath } from './formatters';
 import { ensureWorkspaceTrustedForAction, isWorkspaceTrusted } from './workspaceTrust';
 
 export interface WorktreeTouchEntry {
@@ -82,14 +82,6 @@ export function normalizeRepoRelativePath(filePath: string): string {
     return (filePath || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
 }
 
-function safeRealPath(targetPath: string): string {
-    const resolved = path.resolve(targetPath);
-    try {
-        return fs.realpathSync(resolved);
-    } catch {
-        return resolved;
-    }
-}
 
 /**
  * Pure detector that groups files touched across two or more distinct Git worktrees
