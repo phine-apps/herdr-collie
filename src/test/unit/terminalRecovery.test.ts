@@ -279,6 +279,7 @@ describe('Terminal Recovery & Health Unit Tests', () => {
                 environmentVariableCollection: {
                     replace: (k: string, v: string) => envMap.set(k, v),
                     delete: (k: string) => envMap.delete(k),
+                    clear: () => envMap.clear(),
                     get: (k: string) => envMap.get(k)
                 },
                 subscriptions: [],

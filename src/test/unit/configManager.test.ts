@@ -81,11 +81,15 @@ sidebar_collapsed_mode = "compact"
         let tempConfigDir: string;
         let mockContext: any;
         let envVars: Map<string, string>;
+        let deleteCalls: string[];
+        let clearCalls: number;
 
         beforeEach(() => {
             tempStorageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-storage-test-'));
             tempConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-config-test-'));
             envVars = new Map();
+            deleteCalls = [];
+            clearCalls = 0;
 
             mockContext = {
                 globalStorageUri: {
@@ -93,7 +97,14 @@ sidebar_collapsed_mode = "compact"
                 },
                 environmentVariableCollection: {
                     replace: (key: string, val: string) => envVars.set(key, val),
-                    delete: (key: string) => envVars.delete(key),
+                    delete: (key: string) => {
+                        deleteCalls.push(key);
+                        envVars.delete(key);
+                    },
+                    clear: () => {
+                        clearCalls++;
+                        envVars.clear();
+                    },
                     get: (key: string) => envVars.get(key)
                 },
                 subscriptions: []
@@ -141,7 +152,7 @@ sidebar_collapsed_mode = "compact"
             expect(parsed.ui.sidebar_collapsed_mode).to.equal('hidden');
         });
 
-        it('should delete environment variable when hideSidebar is false', async () => {
+        it('should clear environment variable mutator without calling delete() when hideSidebar is false', async () => {
             const originalConfigFile = path.join(tempConfigDir, 'config.toml');
             fs.writeFileSync(originalConfigFile, '[ui]\naccent = "cyan"\n', 'utf8');
             setOriginalConfigPathForTesting(originalConfigFile);
@@ -154,7 +165,32 @@ sidebar_collapsed_mode = "compact"
             const result = await syncHerdrConfig(mockContext, false);
             expect(result).to.be.undefined;
             expect(envVars.has('HERDR_CONFIG_PATH')).to.be.false;
+            expect(clearCalls).to.equal(1);
+            expect(deleteCalls).to.be.empty;
             expect(process.env['HERDR_CONFIG_PATH']).to.be.undefined;
+        });
+
+        it('should preserve pre-existing HERDR_CONFIG_PATH when starting directly with hideSidebar false', async () => {
+            const customUserPath = path.join(tempConfigDir, 'initial-user-herdr.toml');
+            fs.writeFileSync(customUserPath, '[ui]\naccent = "blue"\n', 'utf8');
+            const savedEnv = process.env['HERDR_CONFIG_PATH'];
+            process.env['HERDR_CONFIG_PATH'] = customUserPath;
+            setOriginalConfigPathForTesting(customUserPath);
+
+            try {
+                const result = await syncHerdrConfig(mockContext, false);
+                expect(result).to.be.undefined;
+                expect(envVars.get('HERDR_CONFIG_PATH')).to.equal(customUserPath);
+                expect(deleteCalls).to.be.empty;
+                expect(clearCalls).to.equal(0);
+                expect(process.env['HERDR_CONFIG_PATH']).to.equal(customUserPath);
+            } finally {
+                if (savedEnv === undefined) {
+                    delete process.env['HERDR_CONFIG_PATH'];
+                } else {
+                    process.env['HERDR_CONFIG_PATH'] = savedEnv;
+                }
+            }
         });
 
         it('should restore pre-existing custom HERDR_CONFIG_PATH when hideSidebar is toggled back to false', async () => {

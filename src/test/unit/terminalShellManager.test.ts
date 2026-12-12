@@ -259,5 +259,73 @@ describe('terminalShellManager Unit Tests', () => {
                 monitor.dispose();
             }
         });
+
+        it('clears failed status bar indicator and latestByTerminal entry when the failed terminal closes', async () => {
+            const closeEmitter = new MockEventEmitter<any>();
+            const winAny = mockVscode.window as any;
+            const origClose = winAny.onDidCloseTerminal;
+            winAny.onDidCloseTerminal = closeEmitter.event;
+
+            const monitor = new TerminalShellMonitor(async () => true);
+            try {
+                mockState.configurations.set('herdr-collie.terminal.failureAction', 'statusbar');
+                const terminal = { name: 'zsh' } as any;
+                const otherTerminal = { name: 'bash' } as any;
+                const exec1 = {
+                    commandLine: { value: 'npm test' },
+                    read: () => createAsyncChunks(['FAIL src/a.test.ts'])
+                };
+                const exec2 = {
+                    commandLine: { value: 'echo ok' },
+                    read: () => createAsyncChunks(['ok'])
+                };
+
+                monitor.handleExecutionStart({ terminal, execution: exec1 });
+                await monitor.handleExecutionEnd({ terminal, execution: exec1, exitCode: 1 });
+                monitor.handleExecutionStart({ terminal: otherTerminal, execution: exec2 });
+                await monitor.handleExecutionEnd({ terminal: otherTerminal, execution: exec2, exitCode: 0 });
+
+                const sbItem = mockState.statusBarItems.find(i => i.id === 'herdr-collie.terminalFailure');
+                expect(sbItem?.visible).to.be.true;
+                expect(monitor.getCurrentFailedRecord()?.terminalName).to.equal('zsh');
+                expect(monitor.getLatestExecution(otherTerminal)).to.exist;
+
+                // Closing unrelated terminal removes its latestByTerminal entry but preserves active failure indicator
+                closeEmitter.fire(otherTerminal);
+                expect(monitor.getLatestExecution(otherTerminal)).to.be.undefined;
+                expect(sbItem?.visible).to.be.true;
+
+                // Closing failed terminal clears both latestByTerminal and the status bar indicator
+                closeEmitter.fire(terminal);
+                expect(monitor.getLatestExecution(terminal)).to.be.undefined;
+                expect(monitor.getCurrentFailedRecord()).to.be.undefined;
+                expect(sbItem?.visible).to.be.false;
+            } finally {
+                monitor.dispose();
+                winAny.onDidCloseTerminal = origClose;
+            }
+        });
+
+        it('records startedAt from handleExecutionStart rather than end timestamp', async () => {
+            const monitor = new TerminalShellMonitor(async () => true);
+            try {
+                mockState.configurations.set('herdr-collie.terminal.failureAction', 'off');
+                const terminal = { name: 'zsh' } as any;
+                const execution = {
+                    commandLine: { value: 'sleep 0.03' },
+                    read: () => createAsyncChunks(['done'])
+                };
+
+                monitor.handleExecutionStart({ terminal, execution });
+                await new Promise(resolve => setTimeout(resolve, 25));
+                const record = await monitor.handleExecutionEnd({ terminal, execution, exitCode: 0 });
+
+                expect(record).to.exist;
+                expect(record!.endedAt).to.be.greaterThan(record!.startedAt);
+                expect(record!.endedAt - record!.startedAt).to.be.at.least(15);
+            } finally {
+                monitor.dispose();
+            }
+        });
     });
 });
