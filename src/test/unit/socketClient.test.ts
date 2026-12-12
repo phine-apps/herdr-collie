@@ -555,6 +555,63 @@ describe('HerdrSocketClient Unit Tests', function() {
                 netModule.createConnection = origCreateConn;
             }
         });
+
+        it('ignores mismatched response IDs, preserves string error messages, consumes parsed lines, and enforces 5 MiB buffer limit in request()', async () => {
+            const { EventEmitter } = require('events');
+            const netModule = require('net');
+            const origCreateConn = netModule.createConnection;
+            const sockets: any[] = [];
+
+            netModule.createConnection = () => {
+                const sock: any = new EventEmitter();
+                sock.destroy = () => {};
+                sock.write = (_data: string, cb?: (err?: Error) => void) => {
+                    if (cb) cb();
+                    return true;
+                };
+                sockets.push(sock);
+                return sock;
+            };
+
+            const client = HerdrSocketClient.fromSocketPath(path.join(getTestSocketDir(), 'req-strict.sock'));
+
+            try {
+                // 1. Mismatched ID response followed by matching ID response across chunks
+                const req1 = client.request<{ ok: boolean }>('session.snapshot', {});
+                const sock1 = sockets[0];
+                sock1.emit('connect');
+                sock1.emit('data', Buffer.from(JSON.stringify({ id: 'other_999', result: { wrong: true } }) + '\n', 'utf8'));
+                sock1.emit('data', Buffer.from(JSON.stringify({ id: 'collie_1', result: { ok: true } }) + '\n', 'utf8'));
+                expect(await req1).to.deep.equal({ ok: true });
+
+                // 2. String msg.error is preserved verbatim instead of falling back to generic message
+                const req2 = client.request('pane.send_keys', {});
+                const sock2 = sockets[1];
+                sock2.emit('connect');
+                sock2.emit('data', Buffer.from(JSON.stringify({ id: 'collie_2', error: 'pane not found: w1:p9' }) + '\n', 'utf8'));
+                try {
+                    await req2;
+                    expect.fail('Expected string error rejection');
+                } catch (err: any) {
+                    expect(err.message).to.equal('pane not found: w1:p9');
+                }
+
+                // 3. Oversized (> 5 MiB) unframed response rejects immediately instead of growing unboundedly
+                const req3 = client.request('session.snapshot', {}, 10000);
+                const sock3 = sockets[2];
+                sock3.emit('connect');
+                sock3.emit('data', Buffer.alloc(5 * 1024 * 1024 + 16, 'a'));
+                try {
+                    await req3;
+                    expect.fail('Expected buffer overflow rejection');
+                } catch (err: any) {
+                    expect(err.message).to.include('maximum buffer size');
+                }
+            } finally {
+                client.dispose();
+                netModule.createConnection = origCreateConn;
+            }
+        });
     });
 });
 

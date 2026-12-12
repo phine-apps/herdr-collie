@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) 2026 Herdr Collie Authors
+ * Licensed under the MIT License.
+ */
 import * as path from 'path';
 import * as fs from 'fs';
 import * as l10n from '@vscode/l10n';

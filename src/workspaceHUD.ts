@@ -72,6 +72,7 @@ export class WorkspaceHUD implements vscode.Disposable {
         this.connectListener = () => this.refresh();
         this.eventListener = () => this.scheduleEventRefresh(30);
         this.disconnectListener = () => {
+            this.refreshSequence++;
             if (this.eventRefreshTimer) {
                 clearTimeout(this.eventRefreshTimer);
                 this.eventRefreshTimer = null;

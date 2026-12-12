@@ -449,6 +449,27 @@ export class HerdrSocketClient extends EventEmitter {
                 }
             }, timeoutMs);
 
+            const formatApiError = (error: unknown): Error => {
+                if (typeof error === 'string') {
+                    return new Error(error || 'Herdr API error');
+                }
+                if (error && typeof error === 'object') {
+                    const errObj = error as { message?: unknown; code?: unknown };
+                    if (typeof errObj.message === 'string' && errObj.message) {
+                        return new Error(errObj.message);
+                    }
+                    if (typeof errObj.code === 'string' && errObj.code) {
+                        return new Error(errObj.code);
+                    }
+                }
+                return new Error('Herdr API error');
+            };
+
+            const isMatchingResponse = (msg: any): boolean => {
+                if (!msg || typeof msg !== 'object') return false;
+                return msg.id === id || (msg.id === undefined && (msg.result !== undefined || msg.error !== undefined));
+            };
+
             try {
                 reqSock = net.createConnection(this.socketPath);
                 reqSock.on('connect', () => {
@@ -462,19 +483,27 @@ export class HerdrSocketClient extends EventEmitter {
                 });
 
                 reqSock.on('data', (chunk: Buffer) => {
+                    if (finished) return;
                     buf += decoder.write(chunk);
+                    if (buf.length > 5 * 1024 * 1024) {
+                        finished = true;
+                        cleanup();
+                        reject(new Error(`Herdr socket response exceeded maximum buffer size for method '${method}'`));
+                        return;
+                    }
                     const lines = buf.split('\n');
+                    buf = lines.pop() || '';
                     for (const line of lines) {
                         const trimmed = line.trim();
                         if (!trimmed) continue;
                         try {
                             const msg = JSON.parse(trimmed);
-                            if (msg.id === id || msg.result !== undefined || msg.error !== undefined) {
+                            if (isMatchingResponse(msg)) {
                                 if (!finished) {
                                     finished = true;
                                     cleanup();
                                     if (msg.error) {
-                                        reject(new Error(msg.error.message || msg.error.code || 'Herdr API error'));
+                                        reject(formatApiError(msg.error));
                                     } else {
                                         resolve(msg.result !== undefined ? msg.result : msg);
                                     }
@@ -482,7 +511,7 @@ export class HerdrSocketClient extends EventEmitter {
                                 }
                             }
                         } catch {
-                            // Wait for complete json line
+                            // Ignore malformed line
                         }
                     }
                 });
@@ -492,16 +521,24 @@ export class HerdrSocketClient extends EventEmitter {
                     if (!finished) {
                         finished = true;
                         cleanup();
-                        const trimmed = buf.trim();
-                        if (trimmed) {
+                        if (buf.length > 5 * 1024 * 1024) {
+                            reject(new Error(`Herdr socket response exceeded maximum buffer size for method '${method}'`));
+                            return;
+                        }
+                        const lines = buf.split('\n');
+                        for (const line of lines) {
+                            const trimmed = line.trim();
+                            if (!trimmed) continue;
                             try {
-                                const msg = JSON.parse(trimmed.split('\n').pop() || '');
-                                if (msg.error) {
-                                    reject(new Error(msg.error.message || msg.error.code || 'Herdr API error'));
-                                } else {
-                                    resolve(msg.result !== undefined ? msg.result : msg);
+                                const msg = JSON.parse(trimmed);
+                                if (isMatchingResponse(msg)) {
+                                    if (msg.error) {
+                                        reject(formatApiError(msg.error));
+                                    } else {
+                                        resolve(msg.result !== undefined ? msg.result : msg);
+                                    }
+                                    return;
                                 }
-                                return;
                             } catch {}
                         }
                         reject(new Error(`Herdr socket closed before response received for method '${method}'`));
