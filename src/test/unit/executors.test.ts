@@ -167,6 +167,28 @@ describe('executors Unit Tests', () => {
                 expect(err.message).to.include('10 MiB buffer limit');
             }
         });
+
+        it('preserves normal Git errors containing "not found" instead of misclassifying as missing Git CLI', async () => {
+            mockError = { code: 1, message: "Command failed: git branch -d foo\nerror: branch 'foo' not found." };
+            mockStderr = "error: branch 'foo' not found.";
+            try {
+                await runGitCmd(['branch', '-d', 'foo'], '/repo');
+                expect.fail('Should have rejected');
+            } catch (err: any) {
+                expect(err.message).to.include("branch 'foo' not found");
+                expect(err.message).to.not.include('Git CLI is not installed');
+            }
+
+            mockError = { code: 128, message: 'Command failed: git fetch\nremote: Repository not found.' };
+            mockStderr = 'remote: Repository not found.';
+            try {
+                await runGitCmd(['fetch'], '/repo');
+                expect.fail('Should have rejected');
+            } catch (err: any) {
+                expect(err.message).to.include('Repository not found');
+                expect(err.message).to.not.include('Git CLI is not installed');
+            }
+        });
     });
 
     describe('getSessionSocketPath', () => {
@@ -294,6 +316,27 @@ describe('executors Unit Tests', () => {
             ].join('\n');
             const result = await isProcessDescendantRunning(100, 'herdr');
             expect(result).to.be.false;
+        });
+
+        it('casts ProcessId and ParentProcessId to [int] with $null guards in Windows PowerShell script', async () => {
+            const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+            Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' });
+            try {
+                mockStdout = '1\r\n';
+                const result = await isProcessDescendantRunning(1234, 'herdr');
+                expect(result).to.be.true;
+                expect(recordedCalls).to.have.lengthOf(1);
+                expect(recordedCalls[0].file).to.equal('powershell');
+                const psScript = recordedCalls[0].args[recordedCalls[0].args.length - 1];
+                expect(psScript).to.include('$null -eq $p.ProcessId');
+                expect(psScript).to.include('[int]$p.ProcessId');
+                expect(psScript).to.include('$null -ne $p.ParentProcessId');
+                expect(psScript).to.include('[int]$p.ParentProcessId');
+            } finally {
+                if (origPlatformDesc) {
+                    Object.defineProperty(process, 'platform', origPlatformDesc);
+                }
+            }
         });
 
         it('awaits preServerStartHook before checking or starting session server in ensureSessionServerRunning', async () => {

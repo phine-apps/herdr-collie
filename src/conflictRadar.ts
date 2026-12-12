@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import * as l10n from '@vscode/l10n';
 import * as path from 'path';
 import * as fs from 'fs';
+import { runGitCmd } from './executors';
 import {
     getRepoChangedFiles,
     getWorktreeChangedFiles,
@@ -208,6 +209,7 @@ export async function scanWorktreeFileConflicts(
     activeAgents: ActiveAgentRef[] = []
 ): Promise<ConflictScanResult> {
     const worktrees = await listGitWorktrees(repoRoot);
+    const hasBareMain = worktrees.some(w => w.bare);
     const activeWorktrees = worktrees.filter(w => !w.bare && w.worktree && fs.existsSync(w.worktree));
 
     if (activeWorktrees.length < 2) {
@@ -221,17 +223,52 @@ export async function scanWorktreeFileConflicts(
     }
 
     const realRepoRoot = safeRealPath(repoRoot);
-    const mainWt = activeWorktrees.find(w => w.isMain || safeRealPath(w.worktree) === realRepoRoot) || activeWorktrees[0];
-    const rawMainBranch = mainWt?.branch || await getCurrentGitBranch(repoRoot).catch(() => undefined);
-    const mainBranch = rawMainBranch && rawMainBranch !== 'HEAD' ? rawMainBranch : undefined;
-    const baseBranchHint = mainBranch || mainWt?.head;
+    const mainWt = hasBareMain
+        ? undefined
+        : (activeWorktrees.find(w => w.isMain || safeRealPath(w.worktree) === realRepoRoot) || activeWorktrees[0]);
+
+    let baseBranchHint: string | undefined;
+    if (hasBareMain) {
+        const originHead = (await runGitCmd(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], repoRoot).catch(() => '')).trim();
+        if (originHead) {
+            const exists = (await runGitCmd(['rev-parse', '--verify', '--quiet', originHead], repoRoot).catch(() => '')).trim();
+            if (exists) {
+                baseBranchHint = originHead;
+            }
+        }
+        if (!baseBranchHint) {
+            const bareWt = worktrees.find(w => w.bare && w.worktree);
+            const bareHead = bareWt
+                ? (await runGitCmd(['symbolic-ref', '--short', 'HEAD'], bareWt.worktree).catch(() => '')).trim()
+                : '';
+            if (bareHead && bareHead !== 'HEAD') {
+                const exists = (await runGitCmd(['rev-parse', '--verify', '--quiet', bareHead], repoRoot).catch(() => '')).trim();
+                if (exists) {
+                    baseBranchHint = bareHead;
+                }
+            }
+        }
+        if (!baseBranchHint) {
+            for (const candidate of ['main', 'master', 'origin/main', 'origin/master', 'develop']) {
+                const exists = (await runGitCmd(['rev-parse', '--verify', '--quiet', candidate], repoRoot).catch(() => '')).trim();
+                if (exists) {
+                    baseBranchHint = candidate;
+                    break;
+                }
+            }
+        }
+    } else {
+        const rawMainBranch = mainWt?.branch || await getCurrentGitBranch(repoRoot).catch(() => undefined);
+        const mainBranch = rawMainBranch && rawMainBranch !== 'HEAD' ? rawMainBranch : undefined;
+        baseBranchHint = mainBranch || mainWt?.head;
+    }
 
     const allWorktreePaths = activeWorktrees.map(w => w.worktree);
     const perWorktreeResults = await Promise.all(
         activeWorktrees.map(async (wt): Promise<PerWorktreeFileInput> => {
             const realWtPath = safeRealPath(wt.worktree);
             const matchedAgent = findAgentForWorktree(wt.worktree, allWorktreePaths, activeAgents);
-            const isMainWt = Boolean(wt.isMain || realWtPath === realRepoRoot);
+            const isMainWt = hasBareMain ? false : Boolean(wt.isMain || realWtPath === realRepoRoot);
             const branchName = wt.branch || path.basename(wt.worktree);
 
             try {

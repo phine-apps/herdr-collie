@@ -129,4 +129,37 @@ describe('Parallel Worktree Conflict Radar Integration Tests', function() {
         expect(result.worktreeCount).to.equal(3);
         expect(result.conflicts.map(c => c.filePath)).to.include('src/shared.ts');
     });
+
+    it('detects committed conflicts in bare repository worktree layouts without treating a linked worktree as main', async () => {
+        const bareDir = path.join(tempRootDir, 'bare-repo.git');
+        const bareWtA = path.join(tempRootDir, 'bare-wt-a');
+        const bareWtB = path.join(tempRootDir, 'bare-wt-b');
+
+        await runGitCmd(['clone', '--bare', mainRepoDir, bareDir], tempRootDir);
+        await runGitCmd(['worktree', 'add', '-b', 'feat/bare-a', bareWtA, 'main'], bareDir);
+        await runGitCmd(['worktree', 'add', '-b', 'feat/bare-b', bareWtB, 'main'], bareDir);
+
+        try {
+            await runGitCmd(['config', 'user.name', 'Radar Tester'], bareWtA);
+            await runGitCmd(['config', 'user.email', 'radar@example.com'], bareWtA);
+
+            fs.writeFileSync(path.join(bareWtA, 'src', 'shared.ts'), 'export const v = 100;\n', 'utf8');
+            await runGitCmd(['add', 'src/shared.ts'], bareWtA);
+            await runGitCmd(['commit', '-m', 'feat(a): update shared in bare layout'], bareWtA);
+
+            fs.writeFileSync(path.join(bareWtB, 'src', 'shared.ts'), 'export const v = 200;\n', 'utf8');
+            await runGitCmd(['add', 'src/shared.ts'], bareWtB);
+            await runGitCmd(['commit', '-m', 'feat(b): update shared in bare layout'], bareWtB);
+
+            const result = await scanWorktreeFileConflicts(bareWtA);
+            expect(result.worktreeCount).to.equal(2);
+            const sharedConflict = result.conflicts.find(c => c.filePath === 'src/shared.ts');
+            expect(sharedConflict).to.not.be.undefined;
+            expect(sharedConflict!.touches).to.have.lengthOf(2);
+            expect(sharedConflict!.touches.every(t => !t.dirty)).to.be.true;
+        } finally {
+            await runGitCmd(['worktree', 'remove', '--force', bareWtA], bareDir).catch(() => {});
+            await runGitCmd(['worktree', 'remove', '--force', bareWtB], bareDir).catch(() => {});
+        }
+    });
 });

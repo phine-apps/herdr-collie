@@ -22,7 +22,9 @@ import {
     sanitizeBranchSlug,
     bootstrapWorktreeEnvironment,
     collectWorktreeScorecardMap,
-    formatWorktreeScorecardBadge
+    formatWorktreeScorecardBadge,
+    resolveMainRepoRootFromPath,
+    rollbackCreatedWorktree
 } from '../../worktreeManager';
 import { resolveMainRepositoryRoot } from '../../gitContext';
 
@@ -367,6 +369,48 @@ describe('Smart Swarm & Git Worktree Integration Tests (W-01 ~ W-06, A-02, A-05)
             expect(card!.filesChanged).to.equal(1);
             expect(card!.insertions).to.equal(2);
             expect(card!.deletions).to.equal(0);
+        });
+
+        it('resolves repoRoot to the linked worktree rather than the bare .git directory in bare repository layouts', async () => {
+            const bareDir = path.join(tempRootDir, 'bare-repo.git');
+            const linkedWt = path.join(tempRootDir, 'bare-linked-wt');
+            await runGitCmd(['clone', '--bare', mainRepoDir, bareDir], tempRootDir);
+            await runGitCmd(['worktree', 'add', '-b', 'feat/from-bare', linkedWt, 'main'], bareDir);
+            try {
+                const resolved = await resolveMainRepoRootFromPath(linkedWt);
+                expect(resolved).to.equal(fs.realpathSync(linkedWt));
+                expect(resolved).to.not.equal(fs.realpathSync(bareDir));
+            } finally {
+                await runGitCmd(['worktree', 'remove', '--force', linkedWt], bareDir).catch(() => {});
+            }
+        });
+
+        it('rolls back newly created worktree, copied .env files, and newly created branch via rollbackCreatedWorktree', async () => {
+            fs.writeFileSync(path.join(mainRepoDir, '.gitignore'), '.env*\n', 'utf8');
+            await runGitCmd(['add', '.gitignore'], mainRepoDir);
+            await runGitCmd(['commit', '-m', 'chore: ignore env'], mainRepoDir);
+            fs.writeFileSync(path.join(mainRepoDir, '.env'), 'SECRET=123\n', 'utf8');
+
+            // Case 1: newly created branch -> both worktree and branch are removed
+            const newBranch = 'feat/rollback-new-branch';
+            const newWt = resolveWorktreePath(mainRepoDir, newBranch, 'sibling');
+            await createWorktree(mainRepoDir, newBranch, newWt, 'main');
+            await bootstrapWorktreeEnvironment(mainRepoDir, newWt);
+            expect(fs.existsSync(path.join(newWt, '.env'))).to.be.true;
+
+            await rollbackCreatedWorktree(mainRepoDir, newWt, newBranch, true);
+            expect(fs.existsSync(newWt)).to.be.false;
+            expect(await listGitBranches(mainRepoDir)).to.not.include(newBranch);
+
+            // Case 2: pre-existing branch -> worktree is removed, branch is preserved
+            const existingBranch = 'feat/rollback-existing-branch';
+            await runGitCmd(['branch', existingBranch, 'main'], mainRepoDir);
+            const existingWt = resolveWorktreePath(mainRepoDir, existingBranch, 'sibling');
+            await createWorktree(mainRepoDir, existingBranch, existingWt, 'main');
+
+            await rollbackCreatedWorktree(mainRepoDir, existingWt, existingBranch, false);
+            expect(fs.existsSync(existingWt)).to.be.false;
+            expect(await listGitBranches(mainRepoDir)).to.include(existingBranch);
         });
     });
 });

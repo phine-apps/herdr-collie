@@ -1090,7 +1090,9 @@ export class HerdrReviewChangesProvider implements vscode.TreeDataProvider<Revie
         const repoRoot = await this.getRepoRoot();
         if (!repoRoot) return [];
 
-        const changes = await getRepoChangedFiles(repoRoot);
+        const changes = (this.baseCheckpoint && validateCheckpointRef(this.baseCheckpoint.hash))
+            ? await getWorktreeChangedFiles(repoRoot, this.baseCheckpoint.hash)
+            : await getRepoChangedFiles(repoRoot);
         if (this.viewMode === 'flat') {
             return changes.map(c => new ReviewChangeTreeItem(c, repoRoot, 'flat'));
         }
@@ -1366,18 +1368,17 @@ export async function rollbackReviewCheckpoint(
             .filter(Boolean)
             .filter(f => !path.basename(f).startsWith('.env') && !f.startsWith('.vscode/') && f !== '.vscode');
         if (addedInIndex.length > 0) {
+            const rmArgs = options.cleanUntracked === false
+                ? ['rm', '-f', '--']
+                : ['rm', '-f', '--cached', '--'];
             const chunkSize = 50;
             for (let i = 0; i < addedInIndex.length; i += chunkSize) {
                 const chunk = addedInIndex.slice(i, i + chunkSize);
-                await runGitCmd(['rm', '-f', '--cached', '--', ...chunk], repoRoot).catch(() => {});
+                await runGitCmd([...rmArgs, ...chunk], repoRoot).catch(() => {});
             }
         }
 
         await runGitCmd(['checkout', trimmedRef, '--', '.'], repoRoot);
-        if (hasStashIndexParent) {
-            // Preserve unstaged vs staged index boundaries captured in stash^2 when rolling back a dirty checkpoint
-            await runGitCmd(['read-tree', `${trimmedRef}^2`], repoRoot).catch(() => {});
-        }
         if (options.cleanUntracked !== false) {
             const cleanArgs = ['clean', '-fd', '-e', '.env*', '-e', '.vscode/*'];
             if (options.excludePatterns && options.excludePatterns.length > 0) {
@@ -1386,6 +1387,10 @@ export async function rollbackReviewCheckpoint(
                 }
             }
             await runGitCmd(cleanArgs, repoRoot);
+        }
+        if (hasStashIndexParent) {
+            // Preserve unstaged vs staged index boundaries captured in stash^2 when rolling back a dirty checkpoint
+            await runGitCmd(['read-tree', `${trimmedRef}^2`], repoRoot).catch(() => {});
         }
 
         if (untrackedRef) {

@@ -242,7 +242,7 @@ export async function runGitCmd(args: string[], cwd: string): Promise<string> {
             (error: cp.ExecFileException | null, stdout: string, stderr: string) => {
                 if (error) {
                     // Check if git is missing
-                    if (error.code === 127 || error.code === 'ENOENT' || (error.message && error.message.includes('not found'))) {
+                    if (error.code === 127 || error.code === 'ENOENT') {
                         reject(new Error('Git CLI is not installed or not in PATH. Please install Git to use this feature.'));
                     } else if ((error as any).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
                         reject(new Error('Git command output exceeded the 10 MiB buffer limit.'));
@@ -318,10 +318,14 @@ $procs = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessI
 $childrenMap = @{};
 $names = @{};
 foreach ($p in $procs) {
-    $ppid = $p.ParentProcessId;
-    if (-not $childrenMap.ContainsKey($ppid)) { $childrenMap[$ppid] = @(); }
-    $childrenMap[$ppid] += $p.ProcessId;
-    $names[$p.ProcessId] = $p.Name;
+    if ($null -eq $p.ProcessId) { continue; }
+    $pidInt = [int]$p.ProcessId;
+    $names[$pidInt] = $p.Name;
+    if ($null -ne $p.ParentProcessId) {
+        $ppidInt = [int]$p.ParentProcessId;
+        if (-not $childrenMap.ContainsKey($ppidInt)) { $childrenMap[$ppidInt] = @(); }
+        $childrenMap[$ppidInt] += $pidInt;
+    }
 }
 $queue = New-Object System.Collections.Generic.Queue[int];
 $queue.Enqueue(${rootPid});

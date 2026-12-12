@@ -10,7 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import cp = require('child_process');
 import { runGitCmd } from '../../executors';
-import { createWorktree, listGitWorktrees, removeWorktree, resolveWorktreePath } from '../../worktreeManager';
+import { createWorktree, listGitBranches, listGitWorktrees, removeWorktree, resolveWorktreePath } from '../../worktreeManager';
 import {
     buildBestOfNPlan,
     buildImplementReviewPlan,
@@ -242,5 +242,77 @@ describe('Swarm Playbooks Integration Tests (Real Git Worktrees)', function() {
                 delete (mockVscode.workspace as any).workspaceFolders;
             }
         }
+    });
+
+    it('rolls back created worktrees, copied .env files, and newly created branches when workspace creation fails in Swarm playbooks', async () => {
+        fs.writeFileSync(path.join(mainRepoDir, '.gitignore'), '.env*\n', 'utf8');
+        await runGitCmd(['add', '.gitignore'], mainRepoDir);
+        await runGitCmd(['commit', '-m', 'chore: ignore env'], mainRepoDir);
+        fs.writeFileSync(path.join(mainRepoDir, '.env'), 'SECRET_TOKEN=xyz\n', 'utf8');
+
+        // 1. Best-of-N: failure on createHerdrWorkspaceFn rolls back both candidates
+        const bestPlan = buildBestOfNPlan({
+            repoRoot: mainRepoDir,
+            baseBranch: 'main',
+            branchPrefix: 'swarm/fail-best',
+            existingBranches: ['main'],
+            locationPref: '.worktrees',
+            agents: [
+                { label: 'Claude', cmd: 'claude', agentKind: 'claude' },
+                { label: 'Codex', cmd: 'codex', agentKind: 'codex' }
+            ],
+            taskPrompt: 'Test rollback'
+        });
+
+        const bestRes = await executeBestOfNPlaybook({
+            sessionName: 'vscode',
+            repoRoot: mainRepoDir,
+            baseBranch: 'main',
+            locationPref: '.worktrees',
+            candidates: bestPlan,
+            deps: {
+                createHerdrWorkspaceFn: async () => {
+                    throw new Error('herdr daemon unavailable');
+                }
+            }
+        });
+
+        expect(bestRes.launched).to.be.empty;
+        expect(bestRes.failures).to.have.lengthOf(2);
+        for (const c of bestPlan) {
+            expect(fs.existsSync(c.worktreePath)).to.be.false;
+        }
+        const branchesAfterBest = await listGitBranches(mainRepoDir);
+        expect(branchesAfterBest).to.not.include('swarm/fail-best-1');
+        expect(branchesAfterBest).to.not.include('swarm/fail-best-2');
+
+        // 2. Implement + Review: failure on createHerdrWorkspaceFn rolls back worktree and branch
+        const irPlan = buildImplementReviewPlan({
+            topology: 'new-worktree',
+            repoRoot: mainRepoDir,
+            branchName: 'feat/fail-impl-review',
+            baseBranch: 'main',
+            locationPref: 'sibling',
+            implementer: { label: 'Claude', cmd: 'claude', agentKind: 'claude' },
+            reviewer: { label: 'Codex', cmd: 'codex', agentKind: 'codex' },
+            taskPrompt: 'Test rollback'
+        });
+
+        const irRes = await executeImplementReviewPlaybook({
+            sessionName: 'vscode',
+            repoRoot: mainRepoDir,
+            locationPref: 'sibling',
+            plan: irPlan,
+            deps: {
+                createHerdrWorkspaceFn: async () => {
+                    throw new Error('workspace create failed');
+                }
+            }
+        });
+
+        expect(irRes.launched).to.be.empty;
+        expect(irRes.failures).to.have.lengthOf(1);
+        expect(fs.existsSync(irPlan.worktreePath)).to.be.false;
+        expect(await listGitBranches(mainRepoDir)).to.not.include('feat/fail-impl-review');
     });
 });
