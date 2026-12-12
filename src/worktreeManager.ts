@@ -305,8 +305,12 @@ export function quoteForShell(
     if (kind === 'cmd') {
         const normalized = str.replace(/[\r\n\0]+/g, ' ');
         if (!normalized) return '""';
-        // Keep & | < > ( ) inside double quotes and caret-escape ", %, ! outside quotes
-        return '"' + normalized.replace(/(["%!])/g, '"^$1"') + '"';
+        // Keep & | < > ( ) inside double quotes, caret-escape ", %, ! outside quotes,
+        // and double trailing backslashes before the closing quote for CommandLineToArgvW.
+        const escaped = normalized
+            .replace(/(["%!])/g, '"^$1"')
+            .replace(/(\\*)$/, '$1$1');
+        return '"' + escaped + '"';
     }
     if (!str) return "''";
     return `'` + str.replace(/'/g, `'\\''`) + `'`;

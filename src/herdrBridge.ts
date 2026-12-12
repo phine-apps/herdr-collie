@@ -467,18 +467,23 @@ export function createTerminalBridge(
         const sessionFlag = normalizedSession !== 'default' ? `--session ${normalizedSession}` : '';
         const command = `herdr ${sessionFlag}`.trim();
 
-        const existingTerminal = vscode.window.terminals.find(t =>
+        const isMatchingHerdrTerminal = (t: vscode.Terminal): boolean =>
             t.name === baseTerminalName ||
             (normalizedSession === 'default' && t.name === 'Herdr (default)') ||
             t.name.startsWith(`Herdr Workspace${sessionLabel}:`) ||
-            t.name.startsWith(`Herdr Agent${sessionLabel}:`)
-        );
+            t.name.startsWith(`Herdr Agent${sessionLabel}:`);
+
+        const matchingTerminals = vscode.window.terminals.filter(isMatchingHerdrTerminal);
+        const existingTerminal = matchingTerminals.find(t => t.exitStatus === undefined);
+        for (const deadTerminal of matchingTerminals) {
+            if (deadTerminal.exitStatus !== undefined) {
+                deadTerminal.dispose();
+                extensionManagedTerminals.delete(deadTerminal);
+            }
+        }
 
         if (existingTerminal) {
-            if (existingTerminal.exitStatus !== undefined) {
-                existingTerminal.dispose();
-                extensionManagedTerminals.delete(existingTerminal);
-            } else {
+            {
                 const isRunning = await checkHerdrRunning(existingTerminal);
                 if (isRunning) {
                     cancelPendingRestoreTimers(existingTerminal);

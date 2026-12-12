@@ -658,10 +658,18 @@ export function activate(context: vscode.ExtensionContext) {
     if (typeof vscode.window.onDidChangeWindowState === 'function') {
         context.subscriptions.push(
             vscode.window.onDidChangeWindowState((state) => {
-                if (state.focused && isWorkspaceTrusted(vscode) && !socketClient.isConnected) {
+                if (!state.focused) {
+                    return;
+                }
+                if (!isWorkspaceTrusted(vscode)) {
+                    return;
+                }
+                if (!socketClient.isConnected) {
                     if (isAutoStartServerEnabled() || hasExistingSessionSocket(activeSidebarSession)) {
                         socketClient.retryNow();
                     }
+                } else {
+                    scheduleRefreshAllProviders(50);
                 }
             })
         );
@@ -680,15 +688,6 @@ export function activate(context: vscode.ExtensionContext) {
             if (syncSelectionTimer) clearTimeout(syncSelectionTimer);
         }
     });
-
-    // Instant sync when user refocuses the VS Code window
-    context.subscriptions.push(
-        vscode.window.onDidChangeWindowState((state) => {
-            if (state.focused) {
-                scheduleRefreshAllProviders(50);
-            }
-        })
-    );
 
     const sessionSwitchCoordinator = createSessionSwitchCoordinator();
 

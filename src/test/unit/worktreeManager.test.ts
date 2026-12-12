@@ -1429,4 +1429,11 @@ describe('worktreeManager Unit Tests', () => {
             }
         });
     });
+
+    describe('quoteForShell cmd trailing backslash escaping', () => {
+        it('doubles trailing backslashes in cmd mode so the closing double quote is not escaped', () => {
+            expect(quoteForShell('C:\\repo\\dir\\', 'win32', 'cmd')).to.equal('"C:\\repo\\dir\\\\"');
+            expect(quoteForShell('trailing\\\\', 'win32', 'cmd')).to.equal('"trailing\\\\\\\\"');
+        });
+    });
 });

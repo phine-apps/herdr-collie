@@ -251,5 +251,39 @@ describe('conflictRadar Unit Tests', () => {
                 radar.dispose();
             }
         });
+
+        it('matches case-variant file paths in getConflictForFile on case-insensitive platforms', () => {
+            if (process.platform !== 'darwin' && process.platform !== 'win32') {
+                return;
+            }
+            const radar = new WorktreeConflictRadar({
+                getRepoRoot: async () => '/tmp/repo',
+                getActiveAgents: () => [],
+                dispatchPrompt: async () => true
+            });
+            try {
+                (radar as any).applyScanResult({
+                    repoRoot: '/tmp/repo',
+                    worktreePaths: ['/tmp/repo', '/tmp/repo-wt'],
+                    conflicts: [
+                        {
+                            filePath: 'src/Components/App.tsx',
+                            severity: 'high',
+                            touches: [
+                                { worktreePath: '/tmp/repo', branchName: 'main', status: 'M' },
+                                { worktreePath: '/tmp/repo-wt', branchName: 'feat/ui', status: 'M' }
+                            ]
+                        }
+                    ],
+                    scannedAt: Date.now()
+                }, false);
+
+                const match = radar.getConflictForFile('/tmp/repo/src/components/app.tsx');
+                expect(match).to.not.be.undefined;
+                expect(match?.filePath).to.equal('src/Components/App.tsx');
+            } finally {
+                radar.dispose();
+            }
+        });
     });
 });
