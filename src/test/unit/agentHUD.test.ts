@@ -2312,5 +2312,118 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
                 hud.dispose();
             }
         });
+
+        it('prunes short-lived pane socket errors so snapshot cache stays enabled, resets state and emits empty snapshot on disconnect', async () => {
+            const { EventEmitter } = require('events');
+            mockState.configurations.set('herdr-collie.agentHUD.enableNotifications', false);
+
+            const recordedMaxAges: number[] = [];
+            const snapshotUpdates: Array<{ snapshot: any; agents: any[]; sessionName: string }> = [];
+            const client: any = new EventEmitter();
+            client.isConnected = true;
+            client.getSnapshot = async (maxAgeMs: number = 0) => {
+                recordedMaxAges.push(maxAgeMs);
+                return {
+                    workspaces: [{ workspace_id: 'w1', label: 'main' }],
+                    agents: [{ pane_id: 'w1:p1', name: 'claude', agent_status: 'working', workspace_id: 'w1' }]
+                };
+            };
+
+            const hud = new AgentHUD(client as unknown as HerdrSocketClient, () => 'vscode');
+            hud.onDidUpdateSnapshot((ev) => snapshotUpdates.push(ev));
+
+            try {
+                await hud.refresh();
+
+                // Short-lived pane emits agent.error and disappears before the 30ms snapshot refresh
+                client.emit('event', {
+                    event: 'agent.error',
+                    pane_id: 'w1:ephemeral',
+                    name: 'ephemeral-agent',
+                    agent_status: 'error',
+                    workspace_id: 'w1'
+                });
+                await new Promise(r => setTimeout(r, 60));
+                expect(recordedMaxAges[recordedMaxAges.length - 1]).to.equal(0);
+
+                // Subsequent normal event should use the 150ms cache because ephemeral pane was pruned
+                client.emit('event', { type: 'pane.output' });
+                await new Promise(r => setTimeout(r, 60));
+                expect(recordedMaxAges[recordedMaxAges.length - 1]).to.equal(150);
+
+                // Disconnect clears tracking maps/sets and fires empty onDidUpdateSnapshot
+                const prevUpdateCount = snapshotUpdates.length;
+                client.emit('event', {
+                    event: 'agent.error',
+                    pane_id: 'w1:ephemeral-2',
+                    name: 'ephemeral-2',
+                    agent_status: 'error',
+                    workspace_id: 'w1'
+                });
+                client.isConnected = false;
+                client.emit('disconnect');
+
+                expect(snapshotUpdates.length).to.equal(prevUpdateCount + 1);
+                expect(snapshotUpdates[snapshotUpdates.length - 1]).to.deep.equal({
+                    snapshot: null,
+                    agents: [],
+                    sessionName: 'vscode'
+                });
+                expect((hud as any).pendingSocketErrorAgents.size).to.equal(0);
+                expect((hud as any).previousAgentStates.size).to.equal(0);
+            } finally {
+                hud.dispose();
+            }
+        });
+
+        it('resolves workspace label to workspace_id in acknowledgeWorkspace() for both tracked agents and pending socket errors', async () => {
+            const { EventEmitter } = require('events');
+            mockState.configurations.set('herdr-collie.agentHUD.enableNotifications', false);
+
+            let currentAgents: any[] = [
+                { pane_id: 'w2:p1', name: 'worker-wt', agent_status: 'working', workspace_id: 'w2' }
+            ];
+            const client: any = new EventEmitter();
+            client.isConnected = true;
+            client.getSnapshot = async () => ({
+                workspaces: [
+                    { workspace_id: 'w1', label: 'main' },
+                    { workspace_id: 'w2', label: 'feat/login' }
+                ],
+                panes: [
+                    { pane_id: 'w2:p1', workspace_id: 'w2', cwd: '/repo-wt-login' }
+                ],
+                agents: currentAgents
+            });
+
+            const hud = new AgentHUD(client as unknown as HerdrSocketClient, () => 'vscode');
+            try {
+                await hud.refresh();
+                currentAgents = [
+                    { pane_id: 'w2:p1', name: 'worker-wt', agent_status: 'done', workspace_id: 'w2' }
+                ];
+                await hud.refresh();
+                await new Promise(r => setTimeout(r, 20));
+                expect(hud.getAttentionSummary().unreadDoneCount).to.equal(1);
+
+                // Also simulate a pending socket error on the same workspace (keyed by workspace_id 'w2')
+                client.emit('event', {
+                    event: 'agent.error',
+                    pane_id: 'w2:p2',
+                    name: 'err-wt',
+                    agent_status: 'error',
+                    workspace_id: 'w2'
+                });
+                expect((hud as any).pendingSocketErrorAgents.has('w2:p2')).to.be.true;
+
+                // Acknowledge by workspace label 'feat/login' instead of workspace_id 'w2'
+                expect(hud.acknowledgeWorkspace('feat/login')).to.be.true;
+                expect(hud.getAttentionSummary().unreadDoneCount).to.equal(0);
+                expect((hud as any).pendingSocketErrorAgents.has('w2:p2')).to.be.false;
+                expect((hud as any).pendingAcknowledgedErrors.has('w2:p2')).to.be.true;
+            } finally {
+                hud.dispose();
+            }
+        });
     });
 });

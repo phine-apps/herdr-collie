@@ -692,12 +692,14 @@ export function activate(context: vscode.ExtensionContext) {
 
     const sessionSwitchCoordinator = createSessionSwitchCoordinator();
 
-    const replaceSessionSocket = (newSession: string) => {
+    const replaceSessionSocket = (newSession: string, options?: { connect?: boolean }) => {
         focusHistoryCoordinator.cancelPending();
         socketListenerDisposable?.dispose();
         socketClient.dispose();
         socketClient = new HerdrSocketClient(newSession);
-        socketClient.connect();
+        if (options?.connect !== false) {
+            socketClient.connect();
+        }
         socketListenerDisposable = setupSocketListeners(socketClient);
         workspaceProvider.updateSocketClient(socketClient, { refresh: false });
         agentProvider.updateSocketClient(socketClient, { refresh: false });
@@ -880,6 +882,14 @@ export function activate(context: vscode.ExtensionContext) {
                         socketClient.connect();
                         refreshAllProviders();
                     }
+                } else {
+                    if (currentSession !== previousSession) {
+                        activeSidebarSession = currentSession;
+                        replaceSessionSocket(currentSession, { connect: false });
+                    } else {
+                        refreshAllProviders();
+                    }
+                    conflictRadar?.scheduleScan(1200);
                 }
                 void terminalBridge.restoreTerminalIfNeeded(currentSession).catch(() => {});
                 autoBindWorkspaceIfTrusted();

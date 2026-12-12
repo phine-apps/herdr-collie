@@ -286,10 +286,22 @@ export class AgentHUD implements vscode.Disposable {
                 clearTimeout(this.eventRefreshTimer);
                 this.eventRefreshTimer = null;
             }
+            this.previousAgentStates.clear();
+            this.notifiedBlockedAgents.clear();
+            this.notifiedErrorAgents.clear();
+            this.pendingSocketErrorAgents.clear();
+            this.pendingAcknowledgedErrors.clear();
+            this.autoVerifyRetryCounts.clear();
+            this.attentionTracker.reset();
             this.latestSnapshot = null;
             this.latestRawAgents = [];
             this.latestEnrichedAgents = [];
             this.updateHUDText([]);
+            this._onDidUpdateSnapshot.fire({
+                snapshot: null,
+                agents: [],
+                sessionName: this.getSessionName()
+            });
         };
 
         this.errorListener = () => {};
@@ -716,15 +728,20 @@ export class AgentHUD implements vscode.Disposable {
             });
         }
 
-        // Clean up removed agents
-        for (const id of Array.from(this.previousAgentStates.keys())) {
-            if (!currentIds.has(id)) {
-                this.previousAgentStates.delete(id);
-                this.notifiedBlockedAgents.delete(id);
-                this.notifiedErrorAgents.delete(id);
-                this.pendingSocketErrorAgents.delete(id);
-                this.pendingAcknowledgedErrors.delete(id);
-                this.autoVerifyRetryCounts.delete(id);
+        // Clean up removed agents (including short-lived panes only seen via socket events)
+        const trackedCollections: Array<{ keys(): IterableIterator<string>; delete(key: string): boolean }> = [
+            this.previousAgentStates,
+            this.notifiedBlockedAgents,
+            this.notifiedErrorAgents,
+            this.pendingSocketErrorAgents,
+            this.pendingAcknowledgedErrors,
+            this.autoVerifyRetryCounts
+        ];
+        for (const collection of trackedCollections) {
+            for (const id of Array.from(collection.keys())) {
+                if (!currentIds.has(id)) {
+                    collection.delete(id);
+                }
             }
         }
 
@@ -1271,18 +1288,19 @@ export class AgentHUD implements vscode.Disposable {
         const matchedSnapWs = Array.isArray(this.latestSnapshot?.workspaces)
             ? this.latestSnapshot!.workspaces.find(w => w && (w.workspace_id === workspaceId || w.label === workspaceId))
             : undefined;
+        const resolvedWorkspaceId = matchedSnapWs?.workspace_id || workspaceId;
         const workspaceLabel = matchedSnapWs?.label;
         const matchedPane = Array.isArray(this.latestSnapshot?.panes)
-            ? this.latestSnapshot!.panes.find(p => p && p.workspace_id === (matchedSnapWs?.workspace_id || workspaceId))
+            ? this.latestSnapshot!.panes.find(p => p && p.workspace_id === resolvedWorkspaceId)
             : undefined;
         const workspaceCwd = matchedPane?.foreground_cwd || matchedPane?.cwd;
-        let changed = this.attentionTracker.acknowledgeWorkspace(workspaceId, this.latestRawAgents, {
+        let changed = this.attentionTracker.acknowledgeWorkspace(resolvedWorkspaceId, this.latestRawAgents, {
             workspaceLabel,
             workspaceCwd
         });
         const now = Date.now();
         for (const [id, pendingAgent] of Array.from(this.pendingSocketErrorAgents.entries())) {
-            const matchesId = pendingAgent.workspaceId === workspaceId;
+            const matchesId = pendingAgent.workspaceId === resolvedWorkspaceId;
             const matchesLabel = !pendingAgent.workspaceId && Boolean(workspaceLabel && pendingAgent.workspaceLabel === workspaceLabel);
             if (matchesId || matchesLabel) {
                 this.pendingSocketErrorAgents.delete(id);

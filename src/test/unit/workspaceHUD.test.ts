@@ -240,4 +240,55 @@ describe('WorkspaceHUD Unit Tests', () => {
 
         client.dispose();
     });
+
+    it('invalidates in-flight refresh on disconnect without overwriting status bar or falling back to CLI', async () => {
+        const { EventEmitter } = require('events');
+        const cp = require('child_process');
+        const origExecFile = cp.execFile;
+        let cliCalls = 0;
+        (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
+            cliCalls++;
+            const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+            callback?.(null, '', '');
+            return {} as any;
+        };
+
+        try {
+            // Case 1: in-flight getSnapshot resolves with stale workspace after disconnect
+            let resolveStale!: (snap: any) => void;
+            const client1: any = new EventEmitter();
+            client1.isConnected = true;
+            client1.getSnapshot = () => new Promise((resolve) => { resolveStale = resolve; });
+
+            const hud1 = new WorkspaceHUD(client1 as unknown as HerdrSocketClient, () => 'default', async () => []);
+            const refresh1 = hud1.refresh();
+            client1.isConnected = false;
+            client1.emit('disconnect');
+            resolveStale({
+                workspaces: [{ workspace_id: 'ws-stale', label: 'stale-ws', cwd: '/stale', focused: true }],
+                agents: []
+            });
+            await refresh1;
+            expect(mockState.statusBarItems[0].text).to.equal('$(window) Herdr');
+            expect(cliCalls).to.equal(0);
+            hud1.dispose();
+
+            // Case 2: in-flight getSnapshot resolves with null after disconnect -> must NOT trigger CLI fallback
+            let resolveNull!: (snap: any) => void;
+            const client2: any = new EventEmitter();
+            client2.isConnected = true;
+            client2.getSnapshot = () => new Promise((resolve) => { resolveNull = resolve; });
+
+            const hud2 = new WorkspaceHUD(client2 as unknown as HerdrSocketClient, () => 'default', async () => []);
+            const refresh2 = hud2.refresh();
+            client2.isConnected = false;
+            client2.emit('disconnect');
+            resolveNull(null);
+            await refresh2;
+            expect(cliCalls).to.equal(0);
+            hud2.dispose();
+        } finally {
+            cp.execFile = origExecFile;
+        }
+    });
 });
