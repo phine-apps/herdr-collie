@@ -229,13 +229,14 @@ export function extractPathCandidatesFromLine(line: string): PathCandidate[] {
  * Extracts the session name encoded in a Herdr terminal title, if any.
  */
 export function extractSessionFromTerminalName(terminalName: string): string | undefined {
-    if (!terminalName) {
+    const trimmed = (terminalName || '').trim();
+    if (!trimmed) {
         return undefined;
     }
-    if (terminalName === 'Herdr') {
+    if (trimmed === 'Herdr' || /^Herdr\s+(?:Workspace|Agent):/.test(trimmed)) {
         return 'default';
     }
-    const parenMatch = terminalName.match(/^Herdr(?:\s+(?:Workspace|Agent))?\s*\(([^)]+)\)/);
+    const parenMatch = trimmed.match(/^Herdr(?:\s+(?:Workspace|Agent))?\s*\(([^)]+)\)/);
     if (parenMatch && parenMatch[1]) {
         return parenMatch[1].trim();
     }

@@ -377,5 +377,70 @@ describe('Terminal Recovery & Health Unit Tests', () => {
             expect(fakeContext._envMap.get('HERDR_CONFIG_PATH')).to.equal(expectedEmbeddedPath);
             expect(spawnCount).to.equal(0);
         });
+
+        it('aborts autoBindWorkspaceIfTrusted when activeSidebarSession changes mid-flight', async () => {
+            mockVscode.workspace.isTrusted = true;
+            mockState.configurations.set('herdr-collie.autoStartServer', true);
+            mockState.configurations.set('herdr-collie.sessionName', 'session-a');
+            mockState.configurations.set('herdr-collie.hideHerdrSidebar', false);
+            (mockVscode.workspace as any).workspaceFolders = [{ uri: mockVscode.Uri.file(tempStorageDir), name: 'app', index: 0 }];
+
+            const executors = require('../../executors');
+            const origEnsureServer = executors.ensureSessionServerRunning;
+            const origIsCmdAvail = executors.isCommandAvailable;
+            executors.ensureSessionServerRunning = async () => true;
+            executors.isCommandAvailable = async () => true;
+
+            const recordedHerdrCalls: string[][] = [];
+            let releasePaneList!: () => void;
+            const paneListStarted = new Promise<void>(resolve => {
+                (cp as any).execFile = (file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                    const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                    if (file === 'which' || file === 'where') {
+                        callback?.(null, '/usr/local/bin/herdr', '');
+                        return {} as any;
+                    }
+                    recordedHerdrCalls.push(args);
+                    if (args[0] === '--session' && args[1] === 'session-a' && args[2] === 'pane' && args[3] === 'list') {
+                        resolve();
+                        releasePaneList = () => callback?.(null, '[]', '');
+                        return {} as any;
+                    }
+                    callback?.(null, '[]', '');
+                    return {} as any;
+                };
+            });
+
+            const { activate } = require('../../extension');
+            try {
+                activate(fakeContext);
+                await paneListStarted;
+
+                // Switch configured session while session-a's `pane list` is still in flight
+                mockState.configurations.set('herdr-collie.sessionName', 'session-b');
+                for (const listener of [...mockState.configurationChangeListeners]) {
+                    listener({ affectsConfiguration: (s: string) => s === 'herdr-collie.sessionName' });
+                }
+                await new Promise(resolve => setTimeout(resolve, 40));
+
+                // Complete stale `pane list` from session-a
+                releasePaneList();
+                await new Promise(resolve => setTimeout(resolve, 40));
+
+                // Stale auto-bind must NOT run workspace list/focus/create after session switch
+                const staleFollowUps = recordedHerdrCalls.filter(
+                    a => a[1] === 'session-a' && a[2] === 'workspace' && ['list', 'focus', 'create'].includes(a[3])
+                );
+                const mutatedCalls = recordedHerdrCalls.filter(
+                    a => a[2] === 'workspace' && (a[3] === 'focus' || a[3] === 'create')
+                );
+                expect(staleFollowUps).to.be.empty;
+                expect(mutatedCalls).to.be.empty;
+            } finally {
+                executors.ensureSessionServerRunning = origEnsureServer;
+                executors.isCommandAvailable = origIsCmdAvail;
+                delete (mockVscode.workspace as any).workspaceFolders;
+            }
+        });
     });
 });
