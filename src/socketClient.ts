@@ -624,7 +624,12 @@ export class HerdrSocketClient extends EventEmitter {
                 text,
                 ...(keys && keys.length > 0 ? { keys } : {})
             });
-        } catch {
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err ?? '');
+            const isUnsupportedMethod = /unknown\s+method|method\s+not\s+found|unsupported\s+(?:rpc\s+)?method|unrecognized\s+method|not\s+implemented|-32601/i.test(msg);
+            if (!isUnsupportedMethod) {
+                throw err;
+            }
             if (keys && keys.length > 0) {
                 await this.request('pane.send_text', { pane_id: paneId, text });
                 return await this.request('pane.send_keys', { pane_id: paneId, keys });

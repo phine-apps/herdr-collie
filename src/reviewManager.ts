@@ -456,8 +456,12 @@ export function parseGitStatusPorcelain(output: string, repoRoot: string): Chang
         let rawPath = line.substring(3).trim();
         let originalFilePath: string | undefined;
 
-        // Handle renames (e.g. "R  orig.ts -> dest.ts")
-        if (rawPath.includes(' -> ')) {
+        const x = statusCode[0];
+        const y = statusCode[1];
+        const isRenameOrCopy = x === 'R' || x === 'C' || y === 'R' || y === 'C';
+
+        // Handle renames/copies (e.g. "R  orig.ts -> dest.ts")
+        if (isRenameOrCopy && rawPath.includes(' -> ')) {
             const arrowIdx = rawPath.indexOf(' -> ');
             originalFilePath = unquoteGitPath(rawPath.slice(0, arrowIdx));
             rawPath = unquoteGitPath(rawPath.slice(arrowIdx + 4));
@@ -465,8 +469,6 @@ export function parseGitStatusPorcelain(output: string, repoRoot: string): Chang
             rawPath = unquoteGitPath(rawPath);
         }
 
-        const x = statusCode[0];
-        const y = statusCode[1];
         let status: 'M' | 'A' | 'D' | 'R' | '??' = 'M';
         let statusLabel = 'Modified';
 

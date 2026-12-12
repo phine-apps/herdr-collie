@@ -2234,8 +2234,9 @@ export async function launchWorktreeAgentWizard(
     
     // Sort so current branch and main/master are on top
     const sortedBranches = Array.from(new Set([currentBranch, 'main', 'master', ...branches])).filter(b => branches.includes(b));
-    
-    const baseBranchItems = sortedBranches.map(b => ({
+    const effectiveBranches = sortedBranches.length > 0 ? sortedBranches : (currentBranch ? [currentBranch] : []);
+
+    const baseBranchItems = effectiveBranches.map(b => ({
         label: `$(git-branch) ${b}`,
         description: b === currentBranch ? l10n.t('(current branch)') : '',
         branchName: b

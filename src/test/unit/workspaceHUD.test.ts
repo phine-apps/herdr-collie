@@ -291,4 +291,56 @@ describe('WorkspaceHUD Unit Tests', () => {
             cp.execFile = origExecFile;
         }
     });
+
+    it('fetches agent list during CLI fallback and renders active agent badges in tooltip', async () => {
+        const cp = require('child_process');
+        const origExecFile = cp.execFile;
+        const invokedSubcommands: string[] = [];
+
+        cp.execFile = (_file: string, args: string[], optionsOrCb: any, cb?: any) => {
+            const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+            const sub = args.slice(-2).join(' ');
+            invokedSubcommands.push(sub);
+            if (sub === 'workspace list') {
+                callback?.(null, JSON.stringify({
+                    result: {
+                        workspaces: [{ workspace_id: 'ws-1', label: 'my-app', cwd: '/repo/my-app', focused: true }]
+                    }
+                }), '');
+            } else if (sub === 'pane list') {
+                callback?.(null, JSON.stringify({
+                    result: {
+                        panes: [{ pane_id: 'ws-1:p1', workspace_id: 'ws-1', cwd: '/repo/my-app' }]
+                    }
+                }), '');
+            } else if (sub === 'agent list') {
+                callback?.(null, JSON.stringify({
+                    result: {
+                        agents: [{ pane_id: 'ws-1:p1', name: 'claude', status: 'running', workspace_id: 'ws-1' }]
+                    }
+                }), '');
+            } else {
+                callback?.(null, '', '');
+            }
+            return {} as any;
+        };
+
+        try {
+            const { EventEmitter } = require('events');
+            const client: any = new EventEmitter();
+            client.isConnected = false;
+            client.getSnapshot = async () => null;
+
+            const hud = new WorkspaceHUD(client as unknown as HerdrSocketClient, () => 'default', async () => []);
+            await hud.refresh();
+
+            expect(invokedSubcommands).to.include('agent list');
+            const tooltip = mockState.statusBarItems[0].tooltip;
+            const tooltipStr = typeof tooltip === 'string' ? tooltip : tooltip?.value || '';
+            expect(tooltipStr).to.include('claude');
+            hud.dispose();
+        } finally {
+            cp.execFile = origExecFile;
+        }
+    });
 });

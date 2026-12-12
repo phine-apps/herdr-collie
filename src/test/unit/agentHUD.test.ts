@@ -2426,4 +2426,35 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
             }
         });
     });
+
+    describe('collectWorkspaceErrorsForAgent symlink resolution', () => {
+        it('collects diagnostics when agentCwd is a symlink pointing to the diagnostic real path', () => {
+            const fs = require('fs');
+            const os = require('os');
+            const path = require('path');
+            const tempBase = fs.mkdtempSync(path.join(os.tmpdir(), 'herdr-diag-symlink-'));
+            const realDir = path.join(tempBase, 'real-repo');
+            const linkDir = path.join(tempBase, 'link-repo');
+            const srcFile = path.join(realDir, 'src', 'app.ts');
+            try {
+                fs.mkdirSync(path.dirname(srcFile), { recursive: true });
+                fs.writeFileSync(srcFile, 'export const x: number = "bad";\n', 'utf8');
+                fs.symlinkSync(realDir, linkDir);
+
+                const realFilePath = fs.realpathSync(srcFile);
+                mockState.workspaceDiagnostics = [[
+                    MockUri.file(realFilePath),
+                    [new MockDiagnostic(new MockRange(0, 0, 0, 10), 'Type mismatch', MockDiagnosticSeverity.Error)]
+                ]];
+
+                const summary = collectWorkspaceErrorsForAgent(linkDir);
+                expect(summary.totalErrors).to.equal(1);
+                expect(summary.fileCount).to.equal(1);
+                expect(summary.problemsByFile['src/app.ts']).to.have.lengthOf(1);
+                expect(summary.problemsByFile['src/app.ts'][0].message).to.equal('Type mismatch');
+            } finally {
+                fs.rmSync(tempBase, { recursive: true, force: true });
+            }
+        });
+    });
 });
