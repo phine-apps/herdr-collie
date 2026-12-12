@@ -76,7 +76,8 @@ export interface ExtensionContextLike {
     globalStorageUri: { fsPath: string };
     environmentVariableCollection?: {
         replace(variable: string, value: string): void;
-        delete(variable: string): void;
+        delete?(variable: string): void;
+        clear?(): void;
     };
     subscriptions: { dispose(): any }[];
 }
@@ -136,6 +137,14 @@ export function syncHerdrConfig(
             return undefined;
         }
 
+        if (!hasCapturedOriginalEnvConfigPath) {
+            const currentEnv = process.env['HERDR_CONFIG_PATH'];
+            originalEnvConfigPath = currentEnv && !currentEnv.includes('herdr_config_embedded.toml')
+                ? currentEnv
+                : undefined;
+            hasCapturedOriginalEnvConfigPath = true;
+        }
+
         if (!hideSidebar) {
             if (originalEnvConfigPath !== undefined) {
                 if (context.environmentVariableCollection) {
@@ -145,8 +154,8 @@ export function syncHerdrConfig(
                     process.env['HERDR_CONFIG_PATH'] = originalEnvConfigPath;
                 }
             } else {
-                if (context.environmentVariableCollection) {
-                    context.environmentVariableCollection.delete('HERDR_CONFIG_PATH');
+                if (context.environmentVariableCollection && typeof context.environmentVariableCollection.clear === 'function') {
+                    context.environmentVariableCollection.clear();
                 }
                 if (process.env['HERDR_CONFIG_PATH']?.includes('herdr_config_embedded.toml')) {
                     delete process.env['HERDR_CONFIG_PATH'];
@@ -154,14 +163,6 @@ export function syncHerdrConfig(
             }
             reloadConfigForSessions(sessionNames, vscodeModule);
             return undefined;
-        }
-
-        if (!hasCapturedOriginalEnvConfigPath) {
-            const currentEnv = process.env['HERDR_CONFIG_PATH'];
-            originalEnvConfigPath = currentEnv && !currentEnv.includes('herdr_config_embedded.toml')
-                ? currentEnv
-                : undefined;
-            hasCapturedOriginalEnvConfigPath = true;
         }
 
         const origPath = getOriginalConfigPath();

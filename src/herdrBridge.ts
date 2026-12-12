@@ -584,7 +584,7 @@ export function createTerminalBridge(
                         return;
                     }
                     const cmdLine = (e.execution?.commandLine?.value || '').trim();
-                    if (/^(?:herdr|[^\s]*\/herdr)(?:\s|$)/.test(cmdLine)) {
+                    if (/^(?:(?:herdr(?:\.exe)?|[^\s"']*[\/\\]herdr(?:\.exe)?)|"(?:[^"\r\n]*[\/\\])?herdr(?:\.exe)?"|'(?:[^'\r\n]*[\/\\])?herdr(?:\.exe)?')(?:\s|$)/i.test(cmdLine)) {
                         activeTerminalContextSeq++;
                         Promise.resolve(
                             vscode.commands.executeCommand('setContext', 'herdr-collie.inHerdrTerminal', true)

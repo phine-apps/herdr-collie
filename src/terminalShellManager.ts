@@ -117,6 +117,7 @@ export function formatFailedCommandPrompt(record: TerminalExecutionRecord, maxOu
 
 interface CapturedStreamState {
     buffer: string;
+    startedAt: number;
     donePromise: Promise<void>;
 }
 
@@ -167,8 +168,9 @@ export class TerminalShellMonitor implements vscode.Disposable {
         if (typeof vscode.window.onDidCloseTerminal === 'function') {
             this.disposables.push(
                 vscode.window.onDidCloseTerminal((terminal) => {
+                    this.latestByTerminal.delete(terminal);
                     if (this.currentFailedRecord && this.currentFailedRecord.terminalName === terminal.name) {
-                        this.latestByTerminal.delete(terminal);
+                        this.clearFailedIndicator();
                     }
                 })
             );
@@ -183,6 +185,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
         if (!event?.execution || typeof event.execution.read !== 'function') return;
         const streamState: CapturedStreamState = {
             buffer: '',
+            startedAt: Date.now(),
             donePromise: Promise.resolve()
         };
 
@@ -242,6 +245,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
             MAX_CAPTURED_STREAM_CHARS
         );
         const now = Date.now();
+        const startedAt = streamState ? streamState.startedAt : now;
         const isManagedHerdr = isHerdrManagedTerminal(event.terminal);
         const failed = !isManagedHerdr && !shouldIgnoreExitCode(event.exitCode, commandLine);
 
@@ -252,7 +256,7 @@ export class TerminalShellMonitor implements vscode.Disposable {
             cwd: event.execution.cwd?.fsPath,
             exitCode: event.exitCode,
             output: cleanedOutput,
-            startedAt: now,
+            startedAt,
             endedAt: now,
             failed
         };

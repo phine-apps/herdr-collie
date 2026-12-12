@@ -555,6 +555,25 @@ describe('herdrBridge Unit Tests', () => {
             await new Promise(resolve => setTimeout(resolve, 10));
             expect(lastInHerdrValue()).to.equal(false);
 
+            // Windows paths, .exe suffix, and quoted paths also flip true; non-herdr commands stay false
+            for (const cmd of [
+                'herdr.exe --session vscode',
+                'HERDR.EXE',
+                'C:\\Users\\dev\\bin\\herdr.exe --session vscode',
+                '"C:\\Program Files\\herdr\\herdr.exe" --session vscode'
+            ]) {
+                startShellListener?.({ terminal: shellPlain, execution: { commandLine: { value: cmd } } });
+                expect(lastInHerdrValue(), `expected true for "${cmd}"`).to.equal(true);
+                endShellListener?.({ terminal: shellPlain });
+                await new Promise(resolve => setTimeout(resolve, 10));
+                expect(lastInHerdrValue(), `expected false after end for "${cmd}"`).to.equal(false);
+            }
+
+            for (const nonHerdrCmd of ['echo C:\\bin\\herdr.exe', 'herdr-collie --version']) {
+                startShellListener?.({ terminal: shellPlain, execution: { commandLine: { value: nonHerdrCmd } } });
+                expect(lastInHerdrValue(), `expected false for "${nonHerdrCmd}"`).to.equal(false);
+            }
+
             // Restricted Mode must skip process inspection on plain shells
             const beforeUntrustedCalls = checkCalls;
             mockVscode.workspace.isTrusted = false;
