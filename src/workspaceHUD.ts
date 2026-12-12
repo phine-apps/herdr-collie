@@ -226,7 +226,11 @@ export class WorkspaceHUD implements vscode.Disposable {
         const wsTitle = this.escapeMarkdownInline(displayInfo.displayLabel || displayInfo.label);
         md.appendMarkdown(`### ` + l10n.t('Herdr Workspace: {0} Active', `${wsTitle} $(check)`) + `\n\n`);
         if (displayInfo.branchName) {
-            md.appendMarkdown(`* ` + l10n.t('**Branch**: `{0}` (Git Worktree)', this.escapeMarkdownInline(displayInfo.branchName)) + `\n`);
+            const escapedBranch = this.escapeMarkdownInline(displayInfo.branchName);
+            const branchLine = displayInfo.isWorktree
+                ? l10n.t('**Branch**: `{0}` (Git Worktree)', escapedBranch)
+                : l10n.t('**Branch**: `{0}`', escapedBranch);
+            md.appendMarkdown(`* ` + branchLine + `\n`);
         }
         if (displayInfo.isCurrentWindow) {
             md.appendMarkdown(`* ` + l10n.t('**VS Code Window**: Matches active project') + `\n`);

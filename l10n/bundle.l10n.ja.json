@@ -47,6 +47,7 @@
   "Herdr Collie: No workspace active\nClick to select workspace": "Herdr Collie: アクティブなワークスペースがありません\nクリックして選択",
   "Herdr Workspace: {0} Active": "Herdr ワークスペース: {0} アクティブ",
   "**Branch**: `{0}` (Git Worktree)": "**ブランチ**: `{0}` (Git Worktree)",
+  "**Branch**: `{0}`": "**ブランチ**: `{0}`",
   "**VS Code Window**: Matches active project": "**VS Code ウィンドウ**: 現在のプロジェクトと一致",
   "**Active Agents**: {0}": "**アクティブなエージェント**: {0}",
   "Click to switch or focus workspace (Ctrl+Alt+H W)": "クリックしてワークスペースを切り替え/フォーカス (Ctrl+Alt+H W)",

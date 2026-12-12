@@ -15,7 +15,7 @@ import { registerReviewCommands } from '../../commands/reviewCommands';
 import { registerSessionCommands } from '../../commands/sessionCommands';
 import { CommandContext } from '../../commands/types';
 import { createWorktree, resolveWorktreePath, listGitWorktrees } from '../../worktreeManager';
-import { HerdrReviewController, HerdrReviewChangesProvider, getDiffCacheDir } from '../../reviewManager';
+import { HerdrReviewController, HerdrReviewChangesProvider, getDiffCacheDir, listReviewCheckpoints } from '../../reviewManager';
 import { resolveMainRepositoryRoot } from '../../gitContext';
 import { runGitCmd } from '../../executors';
 import { FocusHistory, FocusHistoryCoordinator } from '../../focusHistory';
@@ -261,9 +261,10 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
             // First QuickPick item from mockVscode is Standard Review
             await registeredHandlers.get('herdr-collie.submitReview')!();
 
-            // Comments preserved and baseCheckpoint NOT created/advanced on cancel
+            // Comments preserved, baseCheckpoint NOT advanced, and pre-review-submit checkpoint cleaned up on cancel
             expect(controller.commentCount).to.equal(1);
             expect(changesProvider.getBaseCheckpoint()).to.be.null;
+            expect(await listReviewCheckpoints(repoDir)).to.be.empty;
 
             // openDiff must guard Restricted Mode
             mockVscode.workspace.isTrusted = false;
@@ -1766,6 +1767,42 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
             expect(pickedFirstAgents).to.deep.equal(['w-b:p1', 'w-b:p1', 'w-b:p1']);
         } finally {
             (mockVscode.workspace as any).openTextDocument = origOpenTextDocument;
+            (mockVscode.window as any).showQuickPick = origShowQuickPick;
+        }
+    });
+
+    it('herdr-collie.createPullRequestFromWorktree ignores detached HEAD instead of treating HEAD as a branch name', async () => {
+        const mainRepoDir = await createTempGitRepo('main');
+        const wtPath = resolveWorktreePath(mainRepoDir, 'feat/detached-pr', 'sibling');
+        tempDirs.push(wtPath);
+        await createWorktree(mainRepoDir, 'feat/detached-pr', wtPath, 'main');
+        await runGitCmd(['checkout', '--detach', 'HEAD'], wtPath);
+
+        const quickPickTitles: string[] = [];
+        const origShowQuickPick = mockVscode.window.showQuickPick;
+        (mockVscode.window as any).showQuickPick = async (_items: any[], options?: any) => {
+            if (options?.title) quickPickTitles.push(options.title);
+            return undefined;
+        };
+
+        try {
+            const fakeContext = { subscriptions: [] } as any;
+            registerWorktreeCommands(fakeContext, createMockCommandContext({
+                reviewChangesProvider: {
+                    getReviewTarget: () => null
+                } as any
+            }));
+
+            const handler = registeredHandlers.get('herdr-collie.createPullRequestFromWorktree')!;
+            await handler({ cwd: wtPath, label: 'detached' });
+            expect(quickPickTitles).to.be.empty;
+            expect(mockState.lastInformationMessage?.message).to.equal('No active Git worktree branches found.');
+
+            mockState.lastInformationMessage = undefined;
+            await handler({ cwd: wtPath, branchName: 'HEAD', label: 'detached' });
+            expect(quickPickTitles).to.be.empty;
+            expect((mockState.lastInformationMessage as { message: string } | undefined)?.message).to.equal('No active Git worktree branches found.');
+        } finally {
             (mockVscode.window as any).showQuickPick = origShowQuickPick;
         }
     });

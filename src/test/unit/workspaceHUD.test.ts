@@ -343,4 +343,34 @@ describe('WorkspaceHUD Unit Tests', () => {
             cp.execFile = origExecFile;
         }
     });
+
+    it('renders branch tooltip without (Git Worktree) suffix for main repositories', async () => {
+        mockClient.isConnected = true;
+        mockClient.getSnapshot = async () => ({
+            workspaces: [
+                { workspace_id: 'ws-main', label: 'main-repo', cwd: '/path/to/main-repo', focused: true }
+            ],
+            agents: []
+        });
+
+        const mockGetWorktrees = async () => [
+            { worktree: '/path/to/main-repo', head: 'abc1234', branch: 'main', isMain: true }
+        ];
+
+        const hud = new WorkspaceHUD(
+            mockClient as unknown as HerdrSocketClient,
+            () => 'default',
+            mockGetWorktrees,
+            () => '/path/to/main-repo'
+        );
+
+        await hud.refresh();
+
+        const item = mockState.statusBarItems[0];
+        expect(item.text).to.equal('$(folder-active) main');
+        expect(item.tooltip.value).to.include('**Branch**: `main`');
+        expect(item.tooltip.value).to.not.include('(Git Worktree)');
+
+        hud.dispose();
+    });
 });
