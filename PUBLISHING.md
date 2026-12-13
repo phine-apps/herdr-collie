@@ -25,12 +25,14 @@ code --install-extension herdr-collie-<version>.vsix
 ### Publish to VS Code Marketplace
 
 ```bash
-vsce publish
+pnpm run publish:vsce
 ```
+
+> **Note:** Because the extension is bundled with `esbuild` and managed with `pnpm`, publishing uses `vsce publish --no-dependencies` (configured in `publish:vsce`).
 
 ## Release Checklist
 
 1. Run `pnpm run compile` and `pnpm test`.
 2. Build a local package with `pnpm run package`.
-3. Install the `.vsix` locally and smoke-test features.
-4. Update `package.json` for the release version.
+3. Install the `.vsix` locally and smoke-test features (including both Trusted and Restricted Mode workspaces).
+4. Update `package.json` and `CHANGELOG.md` for the release version.

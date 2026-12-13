@@ -73,7 +73,7 @@
   "config.agentHUD.enableNotifications": "エージェントが承認を必要とする場合やタスクを完了した際に対話的な通知を表示する",
   "config.agentHUD.autoVerifyDiagnostics": "エージェントのタスク完了時における閉ループ検証: 'prompt' (残存する VS Code エラーを差し戻すボタンを表示)、'auto' (最大リトライ回数まで自動的にエラーを差し戻す)、または 'off' (無効)",
   "config.agentHUD.autoVerifyMaxRetries": "'agentHUD.autoVerifyDiagnostics' が 'auto' の場合にエラー差し戻しを自動リトライする最大回数",
-  "config.defaultAgentCommand": "Worktree で起動するデフォルトの AI エージェントコマンド (例: 'claude', 'agy', 'cursor', 'gh copilot')",
+  "config.defaultAgentCommand": "Worktree で起動するデフォルトの AI エージェントコマンド (例: 'claude', 'agy', 'cursor-agent', 'gh copilot')",
   "config.agentSortOrder": "エージェントサイドバーでの並び順: 'grouped' (ワークスペース別) または 'priority' (緊急度/対応待ち優先)",
   "config.reviewChanges.viewMode": "レビュー変更一覧サイドバーの表示形式: 'tree' (コンパクトフォルダによる階層表示) または 'flat' (フラットなファイル一覧)",
   "config.codeLens.enable": "テスト定義や TODO コメントの上にインライン CodeLens を表示し、エージェントへの委派をトリガーできるようにする",

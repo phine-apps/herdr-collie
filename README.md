@@ -2,8 +2,8 @@
 
 [![Visual Studio Marketplace Version](https://img.shields.io/visual-studio-marketplace/v/phine-apps.herdr-collie?color=blue&label=VS%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=phine-apps.herdr-collie)
 [![VS Code Engine](https://img.shields.io/badge/vscode-%5E1.93.0-informational.svg)](https://code.visualstudio.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![L10n: English | 日本語 | 简体中文](https://img.shields.io/badge/i18n-EN%20%7C%20JA%20%7C%20ZH-success.svg)](package.nls.json)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/phine-apps/herdr-collie/blob/main/LICENSE)
+[![L10n: English | 日本語 | 简体中文](https://img.shields.io/badge/i18n-EN%20%7C%20JA%20%7C%20ZH-success.svg)](https://github.com/phine-apps/herdr-collie/blob/main/package.nls.json)
 
 **Herdr Collie** is a powerful VS Code extension designed to bridge Visual Studio Code with the **Herdr** multi-agent CLI/TUI platform. It orchestrates AI coding swarms inside isolated Git worktrees, delivers real-time situational awareness via an Attention HUD, and closes the development loop with inline code reviews and diff-to-prompt feedback.
 
@@ -22,9 +22,10 @@ Stop context-switching between terminals or manually copying file paths. Superch
    herdr integration install antigravity-cli   # For Antigravity CLI (agy)
    herdr integration install copilot          # For GitHub Copilot CLI
    ```
-3. **Launch an Isolated Worktree Agent**: Press `Ctrl+Alt+H L`, choose or type a branch name, pick your agent (`claude`, `agy`, etc.), and input your task.
-4. **Monitor from the HUD**: Keep working on your main branch. When the agent needs tool approval or finishes, an interactive notification alerts you (`[Approve (y)]` / `[Quick Reply]`).
-5. **Review & Iterate**: Open the **Review Changes** tree, review diffs, leave inline comments (`Ctrl+Alt+H C`), and submit revisions back to the agent (`Ctrl+Alt+H R`).
+3. **Connect to Herdr**: In a trusted workspace, Collie passively connects to an existing Herdr session if one is already running. Otherwise, press `Ctrl+Alt+H T` (or click **Open Herdr Terminal** in the Workspaces view) to start/attach a session, or enable `herdr-collie.autoStartServer` to start automatically on open.
+4. **Launch an Isolated Worktree Agent**: Press `Ctrl+Alt+H L`, choose or type a branch name, pick your agent (`claude`, `agy`, etc.), and input your task.
+5. **Monitor from the HUD**: Keep working on your main branch. When the agent needs tool approval or finishes, an interactive notification alerts you (`[Approve (y)]` / `[Quick Reply]`), or press `Ctrl+Alt+H N` to jump directly to the next agent needing attention.
+6. **Review & Iterate**: Open the **Review Changes** tree, review diffs, leave inline comments (`Ctrl+Alt+H C`), and submit revisions back to the agent (`Ctrl+Alt+H R`).
 
 ---
 
@@ -32,7 +33,7 @@ Stop context-switching between terminals or manually copying file paths. Superch
 
 ### 1. Smart Swarm & Git Worktree Isolation
 Parallelize AI agent tasks effortlessly without touching your active working directory or dealing with dirty working trees:
-- **One-Click Worktree Provisioning** (`Ctrl+Alt+H L`): Creates an isolated Git worktree on a new or existing branch, configures a dedicated Herdr workspace, launches the specified AI agent (`claude`, `agy`, `cursor-agent`, `copilot`, or custom CLI), and starts execution automatically.
+- **One-Click Worktree Provisioning** (`Ctrl+Alt+H L`): Creates an isolated Git worktree on a new or existing branch, configures a dedicated Herdr workspace, launches the specified AI agent (`claude`, `agy`, `cursor-agent`, `gh copilot`, or custom CLI), and starts execution automatically.
 - **Multi-Agent Swarm Playbooks** (`herdr-collie.launchSwarmPlaybook`): Launch **Best-of-N Parallel Candidates** (2–4 isolated worktree agents competing on the same task) or an **Implementer + Reviewer Duo** in side-by-side split panes.
 - **Parallel Worktree Conflict Radar** (`herdr-collie.showConflictRadar`): Scans active Git worktrees for overlapping file edits, surfacing Explorer badges (`!2`, `~2`), StatusBar warnings, cross-worktree diffs, and agent coordination alerts.
 - **Automatic Worktree Bootstrap (`.env` & Setup Command)**: Automatically copies configured untracked files (such as `.env` and `.env.local` via `herdr-collie.worktree.copyFiles`) from the main repository into newly created worktrees and optionally runs `herdr-collie.worktree.postCreateCommand` (e.g., `pnpm install --prefer-offline`).
@@ -55,6 +56,9 @@ Maintain full situational awareness across all parallel agents without terminal 
   - `[Deny (n)]`: Denies tool execution.
   - `[Quick Reply...]`: Sends typed guidance directly to the agent.
   - `[Focus Terminal]`: Switches immediately to the agent's interactive terminal pane.
+- **Attention Queue & Cyclic Jump** (`Ctrl+Alt+H N`): Tracks blocked, errored, and unread completed agents across the session so you can jump straight to the next agent needing attention and acknowledge individual or all statuses.
+- **Focus History Navigation** (`Ctrl+Alt+H Left` / `Ctrl+Alt+H Right`): Step backward and forward through recently focused Herdr agents and workspaces, or pick from the full Focus History list (`herdr-collie.showFocusHistory`).
+- **Actionable Agent Peek (`herdr-peek:`)**: Open a live-updating, ANSI-cleaned read-only output tab for any agent (`$(eye)`) with in-editor CodeLens and title actions to **Refresh**, switch line counts (`50 / 200 / 500`), **Approve (y)**, **Deny (n)**, **Reply...**, **Acknowledge**, or **Focus Terminal**.
 - **Interactive HUD Command Palette** (`Ctrl+Alt+H H`): Opens a QuickPick menu to inspect agents across all sessions, trigger quick actions, or send custom prompts.
 - **Closed-Loop Diagnostic Verification** (`herdr-collie.agentHUD.autoVerifyDiagnostics`): Automatically checks remaining VS Code compiler/linter errors when an agent finishes a task and either prompts or auto-dispatches errors back up to `autoVerifyMaxRetries`.
 
@@ -87,6 +91,7 @@ Send rich development context to your AI agents immediately via shortcuts, conte
 - **Send Errors/Warnings** (`Ctrl+Alt+H D`): Sends active file diagnostics.
 - **Send Workspace Problems**: Sends project-wide errors and warnings in a single batch (ideal after refactoring).
 - **Send Terminal Output / Error**: Sends recent output or selected text from the integrated terminal, plus automatic Terminal Shell Integration failure detection & QuickFix (`Ctrl+Alt+H F`).
+- **Clickable Herdr Terminal File Links**: Automatically resolves relative file paths (including `:line:col` and `#L` fragments) printed inside Herdr terminals against the active pane's working directory and opens them directly in the editor.
 
 ### 6. Git & SCM Integration
 Deep integration with VS Code's Source Control (SCM) view:
@@ -100,6 +105,7 @@ Manage your Herdr environment directly from the **Herdr Sidebar Panel** (organiz
 - **Workspaces View**: Create, rename, delete, and focus Herdr workspaces, with instant Git Worktree integration and drag-and-drop reordering.
 - **Agents View**: Monitor live agents with status indicators (`🟢 Working`, `🟡 Waiting`, `⚪ Idle`, `🔴 Blocked`) and toggle sort order between **Grouped** (by workspace) and **Priority** (Attention Queue urgency) with one click (`$(list-ordered)`).
 - **Optimized Terminal UI**: Automatically suppresses Herdr's built-in TUI sidebar in the integrated terminal to avoid redundancy with VS Code's sidebar, maximizing code editing space.
+- **Workspace Trust (Restricted Mode) Support**: In untrusted workspaces, automatic daemon startup, workspace binding, terminal auto-restore, `postCreateCommand`, and Git/agent-modifying commands are safely disabled until you trust the folder.
 
 ### 8. Multi-Language Support (Internationalization)
 Herdr Collie features native localization support across all views, menus, dialogs, and notifications:
@@ -127,8 +133,7 @@ herdr integration install codex            # For Codex CLI
 herdr integration install cursor           # For Cursor
 ```
 
-> [!NOTE]
-> Once installed, whenever an AI agent runs inside a Herdr pane, it automatically appears in Collie's "Agents" view and becomes available as a prompt dispatch destination.
+> **Note:** Once installed, whenever an AI agent runs inside a Herdr pane, it automatically appears in Collie's "Agents" view and becomes available as a prompt dispatch destination.
 
 ---
 
@@ -145,6 +150,11 @@ Herdr Collie provides conflict-free 2-stroke chord shortcuts prefixed by `Ctrl +
 | **Attach to Workspace** | `herdr-collie.attachWorkspace` | `Ctrl+Alt+H T` | Unified target selector (Workspaces, Agents & Sessions) |
 | **Send Errors/Warnings** | `herdr-collie.sendDiagnostics` | `Ctrl+Alt+H D` | Sends active file diagnostics to agent |
 | **Show Agent HUD** | `herdr-collie.showAgentHUD` | `Ctrl+Alt+H H` | Opens Agent HUD for status check and quick approvals |
+| **Jump to Next Agent Needing Attention** | `herdr-collie.jumpToNextAttention` | `Ctrl+Alt+H N` | Cycles to the next blocked, errored, or unread agent |
+| **Acknowledge Agent / All Agents** | `herdr-collie.acknowledgeAgent` / `herdr-collie.acknowledgeAllAgents` | Inline / View title | Marks unread done or error agent statuses as acknowledged |
+| **Focus Back / Forward in History** | `herdr-collie.focusHistoryBack` / `herdr-collie.focusHistoryForward` | `Ctrl+Alt+H Left` / `Right` | Navigates backward or forward in Herdr focus history |
+| **Show Focus History** | `herdr-collie.showFocusHistory` | View title / Palette | Picks from recent Herdr focus history entries |
+| **Peek Agent Live Output** | `herdr-collie.peekAgentOutput` | Inline `$(eye)` / Palette | Opens actionable `herdr-peek:` live output tab (Refresh, Lines, Reply, Approve/Deny) |
 | **Fix Last Failed Command** | `herdr-collie.fixLastFailedCommand` | `Ctrl+Alt+H F` | Sends failed terminal command & log tail to an agent |
 | **Launch Agent in Git Worktree** | `herdr-collie.launchWorktreeAgent` | `Ctrl+Alt+H L` | Launches AI agent in an isolated Git worktree |
 | **Launch Swarm Playbook** | `herdr-collie.launchSwarmPlaybook` | View title / Palette | Launches Best-of-N candidates or Implementer + Reviewer duo |
@@ -171,8 +181,7 @@ Herdr Collie provides conflict-free 2-stroke chord shortcuts prefixed by `Ctrl +
 | **Merge Worktree** | `herdr-collie.mergeWorktree` | Inline icon | Merges worktree branch into current branch |
 | **Remove Worktree** | `herdr-collie.removeWorktree` | Inline icon | Deletes worktree and closes workspace |
 
-> [!TIP]
-> You can customize any keybinding by opening `Preferences: Open Keyboard Shortcuts` (`Cmd + K Cmd + S` / `Ctrl + K Ctrl + S`) and searching for `Herdr Collie`.
+> **Tip:** You can customize any keybinding by opening `Preferences: Open Keyboard Shortcuts` (`Cmd + K Cmd + S` / `Ctrl + K Ctrl + S`) and searching for `Herdr Collie`.
 
 ---
 
@@ -186,10 +195,12 @@ Herdr Collie provides conflict-free 2-stroke chord shortcuts prefixed by `Ctrl +
   - Agent integration installed via `herdr integration install <target>`
 
 - **Configuration Settings**:
-  - `herdr-collie.sessionName` (default: `"vscode"`):
+  - `herdr-collie.autoStartServer` (default: `false`, requires Workspace Trust):
+    Automatically starts the Herdr session server and binds the current VS Code folder when opening a trusted workspace. When `false`, Collie passively connects only if a session socket already exists.
+  - `herdr-collie.sessionName` (default: `"vscode"`, requires Workspace Trust):
     Session name used when launching Herdr from VS Code's integrated terminal.
-  - `herdr-collie.defaultAgentCommand` (default: `"claude"`):
-    Default AI agent command used when launching agents in Git worktrees (`"claude"`, `"agy"`, `"cursor-agent"`, `"copilot"`, etc.).
+  - `herdr-collie.defaultAgentCommand` (default: `"claude"`, requires Workspace Trust):
+    Default AI agent command used when launching agents in Git worktrees (`"claude"`, `"agy"`, `"cursor-agent"`, `"gh copilot"`, etc.).
   - `herdr-collie.worktreeLocation` (default: `"sibling"`):
     Directory layout for Git worktrees (`"sibling"` creates `../<repo>-<branch>`, `".worktrees"` creates inside repository).
   - `herdr-collie.worktree.copyFiles` (default: `[".env", ".env.local", ".env.development.local", ".env.test.local"]`):
@@ -225,4 +236,4 @@ Herdr Collie provides conflict-free 2-stroke chord shortcuts prefixed by `Ctrl +
 
 If you enjoy **herdr-collie**, you might also like:
 
-https://github.com/phine-apps/mux-prompter
+- [phine-apps/mux-prompter](https://github.com/phine-apps/mux-prompter)
