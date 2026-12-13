@@ -1806,4 +1806,88 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
             (mockVscode.window as any).showQuickPick = origShowQuickPick;
         }
     });
+
+    it('herdr-collie.sendTerminalOutput avoids capturing activeTerminal selection when invoked on a non-active terminalArg', async () => {
+        const origActiveTermDesc = Object.getOwnPropertyDescriptor(mockVscode.window, 'activeTerminal');
+        const origExecuteCommand = mockVscode.commands.executeCommand;
+        const origClipboard = mockVscode.env.clipboard;
+
+        let clipboardText = 'initial';
+        const events: string[] = [];
+        const sentRecords: any[] = [];
+        const sentPrompts: string[] = [];
+
+        const activeTerm: any = {
+            name: 'Active Shell',
+            show: () => events.push('show:active')
+        };
+        const backgroundTerm: any = {
+            name: 'Background Build',
+            show: (preserveFocus?: boolean) => events.push(`show:background:${preserveFocus}`)
+        };
+
+        Object.defineProperty(mockVscode.window, 'activeTerminal', {
+            configurable: true,
+            get: () => activeTerm
+        });
+        mockVscode.env.clipboard = {
+            readText: async () => clipboardText,
+            writeText: async (text: string) => { clipboardText = text; }
+        };
+        (mockVscode.commands as any).executeCommand = async (cmd: string) => {
+            events.push(`cmd:${cmd}`);
+            if (cmd === 'workbench.action.terminal.copySelection') {
+                clipboardText = events.some(e => e.startsWith('show:background:'))
+                    ? 'background terminal output'
+                    : 'WRONG active terminal selection';
+            }
+        };
+
+        let latestExecForBg: any = {
+            id: 'exec-bg',
+            terminalName: 'Background Build',
+            commandLine: 'npm run build',
+            output: 'Build failed on line 10',
+            exitCode: 1
+        };
+
+        try {
+            const fakeContext = { subscriptions: [] } as any;
+            registerContextCommands(fakeContext, createMockCommandContext({
+                sendToHerdr: async (richText) => {
+                    sentPrompts.push(richText);
+                    return true;
+                },
+                terminalShellMonitor: {
+                    getLatestExecution: (t?: any) => (t === backgroundTerm ? latestExecForBg : undefined),
+                    sendExecutionRecord: async (rec: any) => { sentRecords.push(rec); }
+                } as any
+            }));
+
+            const handler = registeredHandlers.get('herdr-collie.sendTerminalOutput')!;
+
+            // Case 1: Non-active terminal has latestExecution -> sends it directly without copying activeTerminal selection
+            await handler(backgroundTerm);
+            expect(sentRecords).to.deep.equal([latestExecForBg]);
+            expect(sentPrompts).to.be.empty;
+            expect(events).to.be.empty;
+
+            // Case 2: Non-active terminal has no latestExecution -> focuses backgroundTerm before clipboard fallback
+            latestExecForBg = undefined;
+            await handler(backgroundTerm);
+            expect(events[0]).to.equal('show:background:false');
+            expect(sentPrompts).to.have.lengthOf(1);
+            expect(sentPrompts[0]).to.include('Background Build');
+            expect(sentPrompts[0]).to.include('background terminal output');
+            expect(sentPrompts[0]).to.not.include('WRONG active terminal selection');
+        } finally {
+            if (origActiveTermDesc) {
+                Object.defineProperty(mockVscode.window, 'activeTerminal', origActiveTermDesc);
+            } else {
+                delete (mockVscode.window as any).activeTerminal;
+            }
+            mockVscode.commands.executeCommand = origExecuteCommand;
+            mockVscode.env.clipboard = origClipboard;
+        }
+    });
 });

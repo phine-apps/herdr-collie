@@ -1489,6 +1489,57 @@ describe('formatters Unit Tests', () => {
             const displayAFallback = formatWorkspaceDisplay(wsA, [], [legacyAgentWithoutId]);
             expect(displayAFallback.matchedAgents.map(a => a.id)).to.deep.equal(['legacy-p1']);
         });
+
+        it('matches worktrees, current window, agents, and CWD across symlink aliases', () => {
+            const fs = require('fs');
+            const os = require('os');
+            const path = require('path');
+            const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-symlink-fmt-'));
+            const realWt = path.join(tempRoot, 'real-wt');
+            const linkWt = path.join(tempRoot, 'link-wt');
+            fs.mkdirSync(realWt, { recursive: true });
+            fs.symlinkSync(realWt, linkWt, process.platform === 'win32' ? 'junction' : undefined);
+            const canonicalWt = typeof fs.realpathSync.native === 'function'
+                ? fs.realpathSync.native(realWt)
+                : fs.realpathSync(realWt);
+
+            try {
+                const ws: ParsedWorkspace = {
+                    id: 'ws-sym',
+                    label: 'feat-sym',
+                    cwd: linkWt,
+                    focused: false
+                };
+                const worktrees: GitWorktreeInfo[] = [
+                    { worktree: canonicalWt, head: 'abc1234', branch: 'feat/symlink', isMain: false }
+                ];
+                const legacyAgent: ParsedAgent = {
+                    id: 'legacy:p1',
+                    name: 'claude',
+                    status: 'working',
+                    statusType: 'working',
+                    statusIcon: '🟢',
+                    isWorking: true,
+                    isBlocked: false,
+                    workspaceId: '',
+                    workspaceCwd: canonicalWt
+                };
+
+                const wsDisplay = formatWorkspaceDisplay(ws, worktrees, [legacyAgent], canonicalWt);
+                expect(wsDisplay.isWorktree).to.be.true;
+                expect(wsDisplay.branchName).to.equal('feat/symlink');
+                expect(wsDisplay.isCurrentWindow).to.be.true;
+                expect(wsDisplay.matchedAgents.map(a => a.id)).to.deep.equal(['legacy:p1']);
+
+                const agentDisplay = formatAgentDisplay({ ...legacyAgent, workspaceCwd: linkWt }, worktrees);
+                expect(agentDisplay.branchName).to.equal('feat/symlink');
+
+                const matchedWs = findMatchingWorkspaceForCwd([ws], canonicalWt, 'different-name');
+                expect(matchedWs?.id).to.equal('ws-sym');
+            } finally {
+                fs.rmSync(tempRoot, { recursive: true, force: true });
+            }
+        });
     });
 });
 

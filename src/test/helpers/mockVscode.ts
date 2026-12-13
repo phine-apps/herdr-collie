@@ -728,6 +728,12 @@ export const mockVscode = {
             mockState.executedCommands.push({ command, args });
             return undefined;
         }
+    },
+    env: {
+        clipboard: {
+            readText: async (): Promise<string> => '',
+            writeText: async (_value: string): Promise<void> => {}
+        }
     }
 };
 
