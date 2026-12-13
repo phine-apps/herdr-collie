@@ -438,5 +438,57 @@ describe('terminalShellManager Unit Tests', () => {
                 monitor2.dispose();
             }
         });
+
+        it('does not clear newer failed command status bar indicator when Dismiss is clicked on an older toast', async () => {
+            const origShowWarning = mockVscode.window.showWarningMessage;
+            const pendingResolvers: Array<(choice: string | undefined) => void> = [];
+            (mockVscode.window as any).showWarningMessage = async (msg: string, ...items: string[]) => {
+                mockState.lastWarningMessage = { message: msg, items };
+                return await new Promise<string | undefined>(resolve => {
+                    pendingResolvers.push(resolve);
+                });
+            };
+
+            const monitor = new TerminalShellMonitor(async () => true);
+            try {
+                const terminal = { name: 'zsh' } as any;
+                const execA = {
+                    commandLine: { value: 'pnpm build' },
+                    read: () => createAsyncChunks(['build error'])
+                };
+                const execB = {
+                    commandLine: { value: 'pnpm test' },
+                    read: () => createAsyncChunks(['test error'])
+                };
+
+                monitor.handleExecutionStart({ terminal, execution: execA });
+                const endA = monitor.handleExecutionEnd({ terminal, execution: execA, exitCode: 1 });
+                await new Promise(resolve => setTimeout(resolve, 15));
+
+                monitor.handleExecutionStart({ terminal, execution: execB });
+                const endB = monitor.handleExecutionEnd({ terminal, execution: execB, exitCode: 2 });
+                await new Promise(resolve => setTimeout(resolve, 15));
+
+                expect(pendingResolvers).to.have.lengthOf(2);
+                const sbItem = mockState.statusBarItems.find(i => i.id === 'herdr-collie.terminalFailure');
+                expect(sbItem?.visible).to.be.true;
+                expect(monitor.getCurrentFailedRecord()?.commandLine).to.equal('pnpm test');
+
+                // Dismissing the older toast A must keep status bar indicator for newer failure B visible
+                pendingResolvers[0]('Dismiss');
+                await endA;
+                expect(sbItem?.visible).to.be.true;
+                expect(monitor.getCurrentFailedRecord()?.commandLine).to.equal('pnpm test');
+
+                // Dismissing the current toast B clears the status bar indicator
+                pendingResolvers[1]('Dismiss');
+                await endB;
+                expect(sbItem?.visible).to.be.false;
+                expect(monitor.getCurrentFailedRecord()).to.be.undefined;
+            } finally {
+                mockVscode.window.showWarningMessage = origShowWarning;
+                monitor.dispose();
+            }
+        });
     });
 });

@@ -16,7 +16,7 @@ import {
     getCurrentGitBranch,
     listGitWorktrees
 } from './worktreeManager';
-import { findAgentForWorktree, isSameOrSubPath, safeRealPath } from './formatters';
+import { findAgentForWorktree, isSameOrSubPath, normalizePathForComparison, safeRealPath } from './formatters';
 import { ensureWorkspaceTrustedForAction, isWorkspaceTrusted } from './workspaceTrust';
 
 export interface WorktreeTouchEntry {
@@ -82,6 +82,12 @@ export function normalizeRepoRelativePath(filePath: string): string {
     return (filePath || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
 }
 
+function toConflictFileKey(relPath: string): string {
+    const normalized = normalizeRepoRelativePath(relPath);
+    return (process.platform === 'win32' || process.platform === 'darwin')
+        ? normalized.toLowerCase()
+        : normalized;
+}
 
 /**
  * Pure detector that groups files touched across two or more distinct Git worktrees
@@ -90,29 +96,30 @@ export function normalizeRepoRelativePath(filePath: string): string {
  * - 'medium': committed divergence across 2 worktrees without uncommitted overlap
  */
 export function detectOverlappingFileTouches(perWorktreeChanges: PerWorktreeFileInput[]): FileConflictCluster[] {
-    const byFile = new Map<string, WorktreeTouchEntry[]>();
+    const byFile = new Map<string, { displayPath: string; touches: WorktreeTouchEntry[] }>();
 
     for (const wt of perWorktreeChanges) {
-        const resolvedWtPath = path.resolve(wt.worktreePath);
+        const resolvedWtNorm = normalizePathForComparison(safeRealPath(wt.worktreePath));
         const seenInWt = new Set<string>();
 
         for (const f of wt.files) {
             const rel = normalizeRepoRelativePath(f.filePath);
-            if (!rel || seenInWt.has(rel)) continue;
-            seenInWt.add(rel);
+            const fileKey = toConflictFileKey(rel);
+            if (!rel || !fileKey || seenInWt.has(fileKey)) continue;
+            seenInWt.add(fileKey);
 
-            let entries = byFile.get(rel);
-            if (!entries) {
-                entries = [];
-                byFile.set(rel, entries);
+            let bucket = byFile.get(fileKey);
+            if (!bucket) {
+                bucket = { displayPath: rel, touches: [] };
+                byFile.set(fileKey, bucket);
             }
 
             // Avoid duplicate entry if same resolved worktree appears twice
-            if (entries.some(e => path.resolve(e.worktreePath) === resolvedWtPath)) {
+            if (bucket.touches.some(e => normalizePathForComparison(safeRealPath(e.worktreePath)) === resolvedWtNorm)) {
                 continue;
             }
 
-            entries.push({
+            bucket.touches.push({
                 worktreePath: wt.worktreePath,
                 branchName: wt.branchName || path.basename(wt.worktreePath),
                 isMain: wt.isMain,
@@ -125,7 +132,7 @@ export function detectOverlappingFileTouches(perWorktreeChanges: PerWorktreeFile
     }
 
     const clusters: FileConflictCluster[] = [];
-    for (const [filePath, touches] of byFile.entries()) {
+    for (const { displayPath: filePath, touches } of byFile.values()) {
         if (touches.length < 2) continue;
 
         const dirtyCount = touches.filter(t => t.dirty).length;
@@ -390,10 +397,7 @@ export class WorktreeConflictRadar implements vscode.FileDecorationProvider, vsc
     }
 
     private toConflictMapKey(relPath: string): string {
-        const normalized = normalizeRepoRelativePath(relPath);
-        return (process.platform === 'win32' || process.platform === 'darwin')
-            ? normalized.toLowerCase()
-            : normalized;
+        return toConflictFileKey(relPath);
     }
 
     public getLatestResult(): ConflictScanResult | null {
@@ -410,7 +414,12 @@ export class WorktreeConflictRadar implements vscode.FileDecorationProvider, vsc
             if (!resolvedRoot || !isSameOrSubPath(resolvedTarget, resolvedRoot)) continue;
             const rel = this.toConflictMapKey(path.relative(resolvedRoot, resolvedTarget));
             const match = this.conflictsByRelPath.get(rel);
-            if (match) return match;
+            if (!match) return undefined;
+            const resolvedRootNorm = normalizePathForComparison(resolvedRoot);
+            const isTouchedInRoot = match.touches.some(
+                t => Boolean(t.worktreePath) && normalizePathForComparison(safeRealPath(t.worktreePath)) === resolvedRootNorm
+            );
+            return isTouchedInRoot ? match : undefined;
         }
         return undefined;
     }
@@ -512,7 +521,7 @@ export class WorktreeConflictRadar implements vscode.FileDecorationProvider, vsc
         this.latestResult = result;
         this.resolvedWorktreeRoots = Array.from(
             new Set([result.repoRoot, ...result.worktreePaths].filter(Boolean).map(root => safeRealPath(root)))
-        );
+        ).sort((a, b) => b.length - a.length);
         this.conflictsByRelPath.clear();
         for (const c of result.conflicts) {
             this.conflictsByRelPath.set(this.toConflictMapKey(c.filePath), c);
@@ -522,10 +531,10 @@ export class WorktreeConflictRadar implements vscode.FileDecorationProvider, vsc
         this._onDidChangeFileDecorations.fire(undefined);
 
         const currentHighFiles = new Set(
-            result.conflicts.filter(c => c.severity === 'high').map(c => c.filePath)
+            result.conflicts.filter(c => c.severity === 'high').map(c => this.toConflictMapKey(c.filePath))
         );
         const newlyHigh = result.conflicts.filter(
-            c => c.severity === 'high' && !this.knownHighConflictFiles.has(c.filePath)
+            c => c.severity === 'high' && !this.knownHighConflictFiles.has(this.toConflictMapKey(c.filePath))
         );
         this.knownHighConflictFiles = currentHighFiles;
 

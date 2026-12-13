@@ -354,7 +354,9 @@ export class TerminalShellMonitor implements vscode.Disposable {
         } else if (choice === stageBtn) {
             await this.sendExecutionRecord(record, true);
         } else if (choice === dismissBtn) {
-            this.clearFailedIndicator();
+            if (this.currentFailedRecord?.id === record.id) {
+                this.clearFailedIndicator();
+            }
         }
     }
 
