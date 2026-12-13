@@ -144,6 +144,8 @@ export function recordNonProgrammaticCollieAttach(params: {
 }
 
 export function activate(context: vscode.ExtensionContext) {
+    let isDisposed = false;
+    context.subscriptions.push({ dispose: () => { isDisposed = true; } });
     if (vscode.l10n?.bundle) {
         try {
             l10n.config({ contents: vscode.l10n.bundle as any });
@@ -824,7 +826,7 @@ export function activate(context: vscode.ExtensionContext) {
     // Auto-bind VS Code workspace to Herdr workspace safely without duplicates (only when opt-in autoStartServer is enabled)
     let hasAutoBoundWorkspace = false;
     const autoBindWorkspaceIfTrusted = () => {
-        if (hasAutoBoundWorkspace || !isWorkspaceTrusted(vscode) || !isAutoStartServerEnabled()) {
+        if (isDisposed || hasAutoBoundWorkspace || !isWorkspaceTrusted(vscode) || !isAutoStartServerEnabled()) {
             return;
         }
         const currentCwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -840,18 +842,18 @@ export function activate(context: vscode.ExtensionContext) {
                 awaitedReadyPromise = sessionServerReadyPromise;
                 await awaitedReadyPromise;
             } while (awaitedReadyPromise !== sessionServerReadyPromise);
-            if (!(await isCommandAvailable('herdr'))) {
+            if (isDisposed || !(await isCommandAvailable('herdr')) || isDisposed) {
                 return;
             }
             const targetSession = activeSidebarSession;
             execHerdr(['--session', targetSession, 'pane', 'list'], (pErr, pStdout) => {
-                if (activeSidebarSession !== targetSession) {
+                if (isDisposed || activeSidebarSession !== targetSession) {
                     return;
                 }
                 const parsedPanes = (!pErr && pStdout) ? parsePanes(pStdout) : [];
 
                 execHerdr(['--session', targetSession, 'workspace', 'list'], (wErr, wStdout) => {
-                    if (activeSidebarSession !== targetSession) {
+                    if (isDisposed || activeSidebarSession !== targetSession) {
                         return;
                     }
                     if (!wErr && wStdout) {
@@ -859,7 +861,7 @@ export function activate(context: vscode.ExtensionContext) {
                         const matchedWs = findMatchingWorkspaceForCwd(parsedWs, currentCwd, wsName);
                         if (matchedWs) {
                             execHerdr(['--session', targetSession, 'workspace', 'focus', matchedWs.id], () => {
-                                if (activeSidebarSession === targetSession) {
+                                if (!isDisposed && activeSidebarSession === targetSession) {
                                     refreshAllProviders();
                                 }
                             });
@@ -867,7 +869,7 @@ export function activate(context: vscode.ExtensionContext) {
                         }
 
                         execHerdr(['--session', targetSession, 'workspace', 'create', '--cwd', currentCwd, '--label', wsName], () => {
-                            if (activeSidebarSession === targetSession) {
+                            if (!isDisposed && activeSidebarSession === targetSession) {
                                 refreshAllProviders();
                             }
                         });

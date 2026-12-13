@@ -285,5 +285,62 @@ describe('conflictRadar Unit Tests', () => {
                 radar.dispose();
             }
         });
+
+        it('does not decorate untouched sibling or nested worktrees and detects case-variant overlaps on macOS/Windows', () => {
+            const radar = new WorktreeConflictRadar({
+                getRepoRoot: async () => '/repo',
+                getActiveAgents: () => [],
+                dispatchPrompt: async () => true
+            });
+            try {
+                (radar as any).applyScanResult({
+                    repoRoot: '/repo',
+                    worktreeCount: 4,
+                    worktreePaths: ['/repo', '/repo-wt-b', '/repo-wt-c', '/repo/.worktrees/feat-c'],
+                    conflicts: [
+                        {
+                            filePath: 'src/app.ts',
+                            severity: 'high',
+                            touches: [
+                                { worktreePath: '/repo', branchName: 'main', isMain: true, status: 'M', dirty: true },
+                                { worktreePath: '/repo-wt-b', branchName: 'feat/b', isMain: false, status: 'M', dirty: true }
+                            ]
+                        }
+                    ],
+                    scannedAt: Date.now()
+                }, false);
+
+                // Touched worktrees get decorations
+                expect(radar.getConflictForFile('/repo/src/app.ts')?.filePath).to.equal('src/app.ts');
+                expect(radar.getConflictForFile('/repo-wt-b/src/app.ts')?.filePath).to.equal('src/app.ts');
+
+                // Untouched sibling and nested worktrees must NOT get false-positive decorations
+                expect(radar.getConflictForFile('/repo-wt-c/src/app.ts')).to.be.undefined;
+                expect(radar.provideFileDecoration(mockVscode.Uri.file('/repo-wt-c/src/app.ts') as any)).to.be.undefined;
+                expect(radar.getConflictForFile('/repo/.worktrees/feat-c/src/app.ts')).to.be.undefined;
+                expect(radar.provideFileDecoration(mockVscode.Uri.file('/repo/.worktrees/feat-c/src/app.ts') as any)).to.be.undefined;
+            } finally {
+                radar.dispose();
+            }
+
+            if (process.platform === 'darwin' || process.platform === 'win32') {
+                const caseClusters = detectOverlappingFileTouches([
+                    {
+                        worktreePath: '/wt-1',
+                        branchName: 'feat/a',
+                        isMain: false,
+                        files: [{ filePath: 'src/Utils.ts', status: 'M', dirty: true }]
+                    },
+                    {
+                        worktreePath: '/wt-2',
+                        branchName: 'feat/b',
+                        isMain: false,
+                        files: [{ filePath: 'src/utils.ts', status: 'M', dirty: true }]
+                    }
+                ]);
+                expect(caseClusters).to.have.lengthOf(1);
+                expect(caseClusters[0].touches).to.have.lengthOf(2);
+            }
+        });
     });
 });

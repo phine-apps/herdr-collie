@@ -321,4 +321,42 @@ describe('Extension Lifecycle & Wiring Unit Tests', () => {
             }
         });
     });
+
+    it('aborts startup autoBindWorkspaceIfTrusted when extension is disposed while session startup is in flight', async () => {
+        mockVscode.workspace.isTrusted = true;
+        mockState.configurations.set('herdr-collie.autoStartServer', true);
+        mockState.configurations.set('herdr-collie.sessionName', 'dispose-test');
+        (mockVscode.workspace as any).workspaceFolders = [
+            { uri: mockVscode.Uri.file(tempStorageDir), name: 'demo-app', index: 0 }
+        ];
+
+        const executors = require('../../executors');
+        const origEnsureServer = executors.ensureSessionServerRunning;
+        const origIsCmdAvail = executors.isCommandAvailable;
+        let releaseServer!: (ok: boolean) => void;
+        executors.ensureSessionServerRunning = () => new Promise<boolean>(resolve => { releaseServer = resolve; });
+        executors.isCommandAvailable = async () => true;
+
+        try {
+            activate(fakeContext);
+            await new Promise(resolve => setTimeout(resolve, 20));
+
+            // Dispose extension subscriptions before server startup finishes
+            for (const sub of fakeContext.subscriptions) {
+                try { sub.dispose?.(); } catch {}
+            }
+            fakeContext.subscriptions = [];
+
+            releaseServer?.(true);
+            await new Promise(resolve => setTimeout(resolve, 50));
+
+            const autoBindCalls = execFileCalls.filter(c =>
+                c.args.includes('workspace') && (c.args.includes('create') || c.args.includes('focus') || c.args.includes('list'))
+            );
+            expect(autoBindCalls).to.be.empty;
+        } finally {
+            executors.ensureSessionServerRunning = origEnsureServer;
+            executors.isCommandAvailable = origIsCmdAvail;
+        }
+    });
 });
