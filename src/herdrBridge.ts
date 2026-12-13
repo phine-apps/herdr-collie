@@ -878,18 +878,26 @@ export async function sendPromptToHerdr(params: {
     }
 
     return await new Promise<boolean>((resolve) => {
-        execHerdr([...sessionArgs, 'agent', 'prompt', '--', target, richText], { cwd }, (error) => {
+        execHerdr([...sessionArgs, 'agent', 'prompt', '--', target, richText], { cwd }, (error, _stdout, stderr) => {
             if (error) {
-                if (error.message && error.message.includes('agent_not_found')) {
+                const errText = `${error.message || ''} ${stderr || ''}`;
+                if (errText.includes('agent_not_found')) {
                     execHerdr([...sessionArgs, 'pane', 'send-text', '--', target, richText], { cwd }, (fbError) => {
                         if (fbError) {
                             vscode.window.showErrorMessage(l10n.t('Failed to send: {0}', fbError.message));
                             resolve(false);
                             return;
                         }
-                        const prefix = sessionName ? `[${sessionName}] ` : '';
-                        vscode.window.showInformationMessage(l10n.t('{0} ({1}Pane)', successMsg, prefix));
-                        resolve(true);
+                        execHerdr([...sessionArgs, 'pane', 'send-keys', '--', target, 'enter'], { cwd }, (keyError) => {
+                            if (keyError) {
+                                vscode.window.showErrorMessage(l10n.t('Failed to send: {0}', keyError.message));
+                                resolve(false);
+                                return;
+                            }
+                            const prefix = sessionName ? `[${sessionName}] ` : '';
+                            vscode.window.showInformationMessage(l10n.t('{0} ({1}Pane)', successMsg, prefix));
+                            resolve(true);
+                        });
                     });
                     return;
                 }

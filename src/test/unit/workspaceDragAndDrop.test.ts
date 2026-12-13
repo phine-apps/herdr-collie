@@ -391,4 +391,25 @@ describe('WorkspaceDragAndDropController Unit Tests', () => {
             expect(moves).to.have.lengthOf(1);
         });
     });
+
+    describe('resolveAgentAutoSelection symlink matching', () => {
+        it('matches agent and workspace across symlink aliases when workspaceId is absent', () => {
+            const fs = require('fs');
+            const os = require('os');
+            const path = require('path');
+            const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-dnd-sym-'));
+            const realDir = path.join(tempRoot, 'real');
+            const linkDir = path.join(tempRoot, 'link');
+            fs.mkdirSync(realDir, { recursive: true });
+            fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : undefined);
+
+            try {
+                const ws = new HerdrWorkspaceTreeItem('WS', 'ws-1', mockVscode.TreeItemCollapsibleState.None, 'workspace', linkDir, undefined, false, true);
+                const agent = new HerdrWorkspaceTreeItem('claude', 'a1', mockVscode.TreeItemCollapsibleState.None, 'agent', realDir);
+                expect(resolveAgentAutoSelection([agent], ws, undefined, false)?.rawId).to.equal('a1');
+            } finally {
+                fs.rmSync(tempRoot, { recursive: true, force: true });
+            }
+        });
+    });
 });

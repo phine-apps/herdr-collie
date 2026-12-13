@@ -5,6 +5,7 @@
 import * as vscode from 'vscode';
 import * as l10n from '@vscode/l10n';
 import { HerdrSocketClient } from './socketClient';
+import { isSameResolvedPath } from './formatters';
 
 export class HerdrWorkspaceTreeItem extends vscode.TreeItem {
     public readonly rawId: string;
@@ -249,7 +250,7 @@ export function resolveAgentAutoSelection<T extends SelectionCandidate>(
     const focusedId = focusedWorkspace.rawId || focusedWorkspace.id;
     const matchingAgent = agents.find(a =>
         (a.workspaceId && a.workspaceId === focusedId) ||
-        (a.cwd && focusedWorkspace.cwd && a.cwd === focusedWorkspace.cwd)
+        isSameResolvedPath(a.cwd, focusedWorkspace.cwd)
     );
     if (!matchingAgent) {
         return undefined;

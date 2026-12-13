@@ -783,12 +783,12 @@ describe('herdrBridge Unit Tests', () => {
             })
         } as unknown as HerdrSocketClient;
 
-        // 1. agent prompt fails with agent_not_found -> falls back to pane send-text, both with --
+        // 1. agent prompt fails with agent_not_found -> falls back to pane send-text + pane send-keys enter, all with --
         (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
             execFileCalls.push([...args]);
             const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
             if (args.includes('agent') && args.includes('prompt')) {
-                callback?.(new Error('agent_not_found'), '', 'agent_not_found');
+                callback?.(new Error('Command failed'), '', 'agent_not_found');
                 return {} as any;
             }
             callback?.(null, '{}', '');
@@ -805,9 +805,41 @@ describe('herdrBridge Unit Tests', () => {
         expect(fallbackOk).to.be.true;
         expect(execFileCalls).to.deep.include(['--session', 'vscode', 'agent', 'prompt', '--', 'w1:p1', diffPayload]);
         expect(execFileCalls).to.deep.include(['--session', 'vscode', 'pane', 'send-text', '--', 'w1:p1', diffPayload]);
+        expect(execFileCalls).to.deep.include(['--session', 'vscode', 'pane', 'send-keys', '--', 'w1:p1', 'enter']);
 
-        // 2. stageOnly: true sends via pane send-text with --
+        // 1b. returns false when fallback pane send-keys fails
         execFileCalls = [];
+        (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+            execFileCalls.push([...args]);
+            const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+            if (args.includes('agent') && args.includes('prompt')) {
+                callback?.(new Error('agent_not_found'), '', 'agent_not_found');
+                return {} as any;
+            }
+            if (args.includes('pane') && args.includes('send-keys')) {
+                callback?.(new Error('send-keys failed'), '', 'send-keys failed');
+                return {} as any;
+            }
+            callback?.(null, '{}', '');
+            return {} as any;
+        };
+        const failedKeyOk = await sendPromptToHerdr({
+            activeSidebarSession: 'vscode',
+            socketClient: fakeSocket,
+            richText: diffPayload,
+            successMsg: 'Sent!',
+            quickPickTitle: 'Send Prompt'
+        });
+        expect(failedKeyOk).to.be.false;
+
+        // 2. stageOnly: true sends via pane send-text with -- (and does not send enter)
+        execFileCalls = [];
+        (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+            execFileCalls.push([...args]);
+            const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+            callback?.(null, '{}', '');
+            return {} as any;
+        };
         const stageOk = await sendPromptToHerdr({
             activeSidebarSession: 'vscode',
             socketClient: fakeSocket,
@@ -818,6 +850,7 @@ describe('herdrBridge Unit Tests', () => {
         });
         expect(stageOk).to.be.true;
         expect(execFileCalls).to.deep.include(['--session', 'vscode', 'pane', 'send-text', '--', 'w1:p1', diffPayload]);
+        expect(execFileCalls.some(a => a.includes('send-keys'))).to.be.false;
     });
 
     it('ranks exact preferredCwd above nested .worktrees, matches ancestor agent for subdirectory preferredCwd, and normalizes symlinks in sendPromptToHerdr', async () => {

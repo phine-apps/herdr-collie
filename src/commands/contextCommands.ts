@@ -212,23 +212,30 @@ export function registerContextCommands(context: vscode.ExtensionContext, ctx: C
             return;
         }
 
-        const selectedText = await captureTerminalOutputWithClipboard(
-            vscode.env.clipboard,
-            (cmd) => vscode.commands.executeCommand(cmd),
-            { selectAllFallback: false }
-        );
-        if (selectedText && selectedText.trim()) {
-            const lines = selectedText.split('\n');
-            const recentText = lines.length > 200 ? lines.slice(-200).join('\n') : selectedText;
-            const richText = formatTerminalOutput(terminal.name, recentText);
-            await ctx.sendToHerdr(richText, l10n.t('Terminal Output sent successfully'), l10n.t('Send Terminal Output to Herdr'));
-            return;
+        const isTargetActiveTerminal = terminal === vscode.window.activeTerminal;
+        if (isTargetActiveTerminal) {
+            const selectedText = await captureTerminalOutputWithClipboard(
+                vscode.env.clipboard,
+                (cmd) => vscode.commands.executeCommand(cmd),
+                { selectAllFallback: false }
+            );
+            if (selectedText && selectedText.trim()) {
+                const lines = selectedText.split('\n');
+                const recentText = lines.length > 200 ? lines.slice(-200).join('\n') : selectedText;
+                const richText = formatTerminalOutput(terminal.name, recentText);
+                await ctx.sendToHerdr(richText, l10n.t('Terminal Output sent successfully'), l10n.t('Send Terminal Output to Herdr'));
+                return;
+            }
         }
 
         const latestExecution = ctx.terminalShellMonitor.getLatestExecution(terminal);
         if (latestExecution && (latestExecution.output.trim() || latestExecution.commandLine)) {
             await ctx.terminalShellMonitor.sendExecutionRecord(latestExecution, false);
             return;
+        }
+
+        if (!isTargetActiveTerminal && typeof terminal.show === 'function') {
+            terminal.show(false);
         }
 
         const outputText = await captureTerminalOutputWithClipboard(

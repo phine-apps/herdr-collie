@@ -393,6 +393,13 @@ export function safeRealPath(targetPath: string): string {
     }
 }
 
+export function isSameResolvedPath(a?: string, b?: string): boolean {
+    if (!a || !b) {
+        return false;
+    }
+    return normalizePathForComparison(safeRealPath(a)) === normalizePathForComparison(safeRealPath(b));
+}
+
 /**
  * Resolves the agent matching `worktreePath` using deepest (longest-prefix) worktree matching
  * so agents running in nested `.worktrees/<slug>` directories are not attributed to the parent main repo.
@@ -442,10 +449,10 @@ export function findMatchingWorkspaceForCwd(
     currentCwd?: string,
     wsName?: string
 ): ParsedWorkspace | undefined {
-    const normCurrent = normalizePathForComparison(currentCwd);
+    const normCurrent = currentCwd ? normalizePathForComparison(safeRealPath(currentCwd)) : '';
     if (normCurrent) {
         const byCwd = workspaces.find(w => {
-            const wsCwd = normalizePathForComparison(w.cwd);
+            const wsCwd = w.cwd ? normalizePathForComparison(safeRealPath(w.cwd)) : '';
             return Boolean(wsCwd) && wsCwd === normCurrent;
         });
         if (byCwd) {
@@ -468,12 +475,16 @@ export function formatWorkspaceDisplay(
     agents: ParsedAgent[] = [],
     currentWorkspaceFolder?: string
 ): WorkspaceDisplayInfo {
-    const wsCwdNorm = normalizePathForComparison(ws.cwd);
-    const matchedWt = wsCwdNorm ? worktrees.find(w => normalizePathForComparison(w.worktree) === wsCwdNorm) : undefined;
+    const wsCwdReal = ws.cwd ? safeRealPath(ws.cwd) : '';
+    const wsCwdNorm = normalizePathForComparison(wsCwdReal);
+    const matchedWt = wsCwdNorm
+        ? worktrees.find(w => Boolean(w.worktree) && normalizePathForComparison(safeRealPath(w.worktree)) === wsCwdNorm)
+        : undefined;
     const isWorktree = Boolean(matchedWt && !matchedWt.isMain);
     const branchName = matchedWt?.branch;
 
-    const isCurrentWindow = isSameOrSubPath(ws.cwd, currentWorkspaceFolder);
+    const currentFolderReal = currentWorkspaceFolder ? safeRealPath(currentWorkspaceFolder) : '';
+    const isCurrentWindow = Boolean(wsCwdReal && currentFolderReal) && isSameOrSubPath(wsCwdReal, currentFolderReal);
     const isFocused = Boolean(ws.focused);
 
     // Filter agents associated with this workspace
@@ -482,7 +493,7 @@ export function formatWorkspaceDisplay(
             ? a.workspaceId === ws.id
             : Boolean(
                 (a.workspaceLabel && a.workspaceLabel === ws.label) ||
-                (wsCwdNorm && a.workspaceCwd && normalizePathForComparison(a.workspaceCwd) === wsCwdNorm)
+                (wsCwdNorm && a.workspaceCwd && normalizePathForComparison(safeRealPath(a.workspaceCwd)) === wsCwdNorm)
             )
     );
 
@@ -655,8 +666,10 @@ export function formatAgentDisplay(
     worktrees: GitWorktreeInfo[] = [],
     nowMs: number = Date.now()
 ): AgentDisplayInfo {
-    const agentCwdNorm = normalizePathForComparison(agent.workspaceCwd);
-    const matchedWt = agentCwdNorm ? worktrees.find(w => normalizePathForComparison(w.worktree) === agentCwdNorm) : undefined;
+    const agentCwdNorm = agent.workspaceCwd ? normalizePathForComparison(safeRealPath(agent.workspaceCwd)) : '';
+    const matchedWt = agentCwdNorm
+        ? worktrees.find(w => Boolean(w.worktree) && normalizePathForComparison(safeRealPath(w.worktree)) === agentCwdNorm)
+        : undefined;
     const branchName = matchedWt?.branch;
     const wsName = agent.workspaceLabel || (agent.workspaceId ? `Workspace ${agent.workspaceId}` : '');
 

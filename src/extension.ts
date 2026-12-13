@@ -11,6 +11,7 @@ import { execHerdr, ensureSessionServerRunning, isCommandAvailable, setPreServer
 import {
     findAgentForWorktree,
     findMatchingWorkspaceForCwd,
+    isSameResolvedPath,
     AgentSortOrder
 } from './formatters';
 import {
@@ -420,7 +421,7 @@ export function activate(context: vscode.ExtensionContext) {
             const selectedWsId = selected.workspaceId;
             const matchingWs = allWs.find(ws =>
                 (selectedWsId && (ws.rawId || ws.id) === selectedWsId) ||
-                (selected.cwd && ws.cwd && ws.cwd === selected.cwd)
+                isSameResolvedPath(ws.cwd, selected.cwd)
             );
 
             if (matchingWs) {
@@ -447,7 +448,7 @@ export function activate(context: vscode.ExtensionContext) {
             const selectedId = selected.rawId || selected.id;
             const matchingAgent = allAgents.find(a =>
                 (a.workspaceId && a.workspaceId === selectedId) ||
-                (a.cwd && selected.cwd && a.cwd === selected.cwd)
+                isSameResolvedPath(a.cwd, selected.cwd)
             );
 
             if (matchingAgent) {
