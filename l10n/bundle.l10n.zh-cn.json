@@ -369,6 +369,7 @@
   "Select agent to warn about '{0}':": "选择需要提醒关于 '{0}' 的智能体:",
   "Select second worktree to compare against {0}": "选择要与 {0} 比较的第二个 Worktree",
   "Cannot diff '{0}' directly because it does not exist on disk in one of the selected worktrees.": "由于所选 Worktree 之一磁盘上不存在 '{0}'，无法直接打开差异对比。",
+  "Cannot diff '{0}' because the resolved path escapes its worktree directory.": "由于解析后的路径超出了其 Worktree 目录范围，无法对 '{0}' 进行差异对比。",
   "Best-of-N Parallel Candidates": "Best-of-N 并行候选方案",
   "N isolated Git worktrees competing on the same task": "为同一任务启动 N 个隔离的 Git Worktree 进行并行竞争实现",
   "Launch 2-4 parallel agents (same or diverse CLIs) and compare their diffs side-by-side": "启动 2-4 个并行智能体 (相同或不同的 CLI) 并对比各自的代码差异",
