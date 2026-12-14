@@ -2597,4 +2597,29 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
             }
         });
     });
+
+    describe('Event Refresh Debounce Starvation Protection', () => {
+        it('flushes getSnapshot within maxWait even under continuous socket event bursts', async () => {
+            const { EventEmitter } = require('events');
+            const emitterClient: any = new EventEmitter();
+            emitterClient.isConnected = true;
+            let snapshotCalls = 0;
+            emitterClient.getSnapshot = async () => {
+                snapshotCalls++;
+                return { agents: [{ pane_id: 'w1:p1', name: 'claude', agent_status: 'working' }] };
+            };
+
+            const hud = new AgentHUD(emitterClient as unknown as HerdrSocketClient, () => 'burst-session');
+            const burstTimer = setInterval(() => {
+                emitterClient.emit('event', { type: 'pane.output' });
+            }, 15);
+            try {
+                await new Promise(r => setTimeout(r, 620));
+                expect(snapshotCalls).to.be.greaterThan(0);
+            } finally {
+                clearInterval(burstTimer);
+                hud.dispose();
+            }
+        });
+    });
 });

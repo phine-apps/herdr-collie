@@ -553,14 +553,10 @@ export async function executeBestOfNPlaybook(options: {
                 socketClient
             });
 
-            if (!fallbackWorkspaceId && ws.workspaceId) {
-                fallbackWorkspaceId = ws.workspaceId;
-            }
-            if (!fallbackWorktreePath) {
-                fallbackWorktreePath = cand.worktreePath;
-            }
-
             if (!ws.rootPaneId) {
+                if (worktreeCreated) {
+                    await rollbackWt(repoRoot, cand.worktreePath, cand.branchName, branchCreatedByUs);
+                }
                 const outcome: PlaybookAgentLaunchOutcome = {
                     role: `candidate-${cand.index}`,
                     agentName: cand.agentName,
@@ -573,6 +569,13 @@ export async function executeBestOfNPlaybook(options: {
                 };
                 failures.push(outcome);
                 continue;
+            }
+
+            if (!fallbackWorkspaceId && ws.workspaceId) {
+                fallbackWorkspaceId = ws.workspaceId;
+            }
+            if (!fallbackWorktreePath) {
+                fallbackWorktreePath = cand.worktreePath;
             }
 
             await startPlaybookRole({
@@ -710,6 +713,9 @@ export async function executeImplementReviewPlaybook(options: {
     }
 
     if (!ws.rootPaneId) {
+        if (worktreeCreated && plan.branchName) {
+            await rollbackWt(repoRoot, plan.worktreePath, plan.branchName, branchCreatedByUs);
+        }
         const errOutcome: PlaybookAgentLaunchOutcome = {
             role: 'implementer',
             agentName: plan.implementer.agentName,

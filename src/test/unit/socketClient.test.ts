@@ -719,6 +719,38 @@ describe('HerdrSocketClient Unit Tests', function() {
                 global.clearTimeout = origClearTimeout;
             }
         });
+
+        it('emits error and destroys socket when event stream exceeds 5 MiB buffer limit', () => {
+            const { EventEmitter } = require('events');
+            const netModule = require('net');
+            const origCreateConn = netModule.createConnection;
+            let destroyedWith: Error | undefined;
+            const fakeSocket: any = new EventEmitter();
+            fakeSocket.destroy = (err?: Error) => {
+                destroyedWith = err;
+            };
+            fakeSocket.write = (_data: string, cb?: (err?: Error) => void) => {
+                cb?.();
+                return true;
+            };
+            netModule.createConnection = () => fakeSocket;
+
+            const client = HerdrSocketClient.fromSocketPath(path.join(getTestSocketDir(), 'overflow-stream.sock'));
+            const emittedErrors: Error[] = [];
+            client.on('error', (err) => emittedErrors.push(err));
+
+            try {
+                client.connect();
+                fakeSocket.emit('connect');
+                fakeSocket.emit('data', Buffer.alloc(5 * 1024 * 1024 + 32, 'x'));
+
+                expect(emittedErrors.some(e => e.message.includes('maximum buffer size'))).to.be.true;
+                expect(destroyedWith?.message).to.include('maximum buffer size');
+            } finally {
+                client.dispose();
+                netModule.createConnection = origCreateConn;
+            }
+        });
     });
 });
 

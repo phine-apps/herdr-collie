@@ -1415,12 +1415,12 @@ export async function startAgentInPane(options: StartAgentInPaneOptions): Promis
         }
     }
 
-    // On Windows, if the pane's active shell cannot be identified or is cmd.exe (where batch
-    // shims like *.cmd re-parse arguments), do not interpolate untrusted prompt text into a
-    // shell command line.
+    // On Windows, invoking *.cmd batch shims (common for Node/npm agent CLIs) re-parses
+    // arguments through cmd.exe even when launched from PowerShell or Git Bash. Never
+    // interpolate untrusted prompt text into a Windows shell command line.
     const detectedShellKind = detectShellQuotingKind(platform, resolvedShellHint);
     const canSafelyPassPromptInShell =
-        Boolean(trimmedPrompt) && detectedShellKind !== null && detectedShellKind !== 'cmd';
+        Boolean(trimmedPrompt) && platform !== 'win32' && detectedShellKind !== null && detectedShellKind !== 'cmd';
     const launchCmd = buildAgentLaunchCommand(
         agentCmd,
         canSafelyPassPromptInShell ? trimmedPrompt : undefined,
@@ -1915,14 +1915,19 @@ export async function pushAndCreatePullRequestWithGh(
     }
 
     return await new Promise<string>((resolve, reject) => {
-        cp.execFile('gh', ghArgs, { cwd: worktreePath }, (error, stdout, stderr) => {
-            if (error) {
-                const msg = (stderr && stderr.trim()) || (stdout && stdout.trim()) || error.message || 'gh pr create failed';
-                reject(new Error(msg));
-                return;
+        cp.execFile(
+            'gh',
+            ghArgs,
+            { cwd: worktreePath, timeout: 60_000, maxBuffer: 5 * 1024 * 1024 },
+            (error, stdout, stderr) => {
+                if (error) {
+                    const msg = (stderr && stderr.trim()) || (stdout && stdout.trim()) || error.message || 'gh pr create failed';
+                    reject(new Error(msg));
+                    return;
+                }
+                resolve((stdout || '').trim());
             }
-            resolve((stdout || '').trim());
-        });
+        );
     });
 }
 

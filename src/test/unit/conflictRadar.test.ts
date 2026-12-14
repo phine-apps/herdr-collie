@@ -342,5 +342,54 @@ describe('conflictRadar Unit Tests', () => {
                 expect(caseClusters[0].touches).to.have.lengthOf(2);
             }
         });
+
+        it('blocks path traversal and escaping symlinks in openDiffBetweenWorktrees', async () => {
+            const fs = require('fs');
+            const os = require('os');
+            const path = require('path');
+            const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-radar-escape-'));
+            const wtA = path.join(tempRoot, 'wt-a');
+            const wtB = path.join(tempRoot, 'wt-b');
+            const outsideSecret = path.join(tempRoot, 'outside.txt');
+            fs.mkdirSync(wtA, { recursive: true });
+            fs.mkdirSync(wtB, { recursive: true });
+            fs.writeFileSync(outsideSecret, 'SECRET=1\n', 'utf8');
+            fs.symlinkSync(outsideSecret, path.join(wtA, 'link.txt'));
+            fs.writeFileSync(path.join(wtB, 'link.txt'), 'ok\n', 'utf8');
+
+            const radar = new WorktreeConflictRadar({
+                getRepoRoot: async () => wtA,
+                getActiveAgents: () => [],
+                dispatchPrompt: async () => true
+            });
+
+            try {
+                await (radar as any).openDiffBetweenWorktrees({
+                    filePath: '../outside.txt',
+                    severity: 'high',
+                    touches: [
+                        { worktreePath: wtA, branchName: 'main', isMain: true, status: 'M', dirty: true },
+                        { worktreePath: wtB, branchName: 'feat/a', isMain: false, status: 'M', dirty: true }
+                    ]
+                });
+                expect(mockState.executedCommands).to.be.empty;
+                expect(mockState.lastWarningMessage?.message).to.include('escapes its worktree directory');
+
+                resetMockState();
+                await (radar as any).openDiffBetweenWorktrees({
+                    filePath: 'link.txt',
+                    severity: 'high',
+                    touches: [
+                        { worktreePath: wtA, branchName: 'main', isMain: true, status: 'M', dirty: true },
+                        { worktreePath: wtB, branchName: 'feat/a', isMain: false, status: 'M', dirty: true }
+                    ]
+                });
+                expect(mockState.executedCommands).to.be.empty;
+                expect(mockState.lastWarningMessage?.message).to.include('escapes its worktree directory');
+            } finally {
+                radar.dispose();
+                fs.rmSync(tempRoot, { recursive: true, force: true });
+            }
+        });
     });
 });

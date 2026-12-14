@@ -400,7 +400,7 @@ describe('worktreeManager Unit Tests', () => {
             expect(calls[0].args[2]).to.deep.equal(['enter']);
         });
 
-        it('startAgentInPane uses detected Windows shell quoting from snapshot and omits prompt when Windows shell is unknown', async () => {
+        it('startAgentInPane omits shell-interpolated prompts on Windows shells (pwsh, cmd, unknown) to prevent .cmd batch shim re-parsing', async () => {
             const sentInputs: string[] = [];
             const pwshSocket = {
                 isConnected: true,
@@ -417,12 +417,12 @@ describe('worktreeManager Unit Tests', () => {
                 paneId: 'w1:p1',
                 agentName: 'custom-ps',
                 agentCmd: 'custom-agent',
-                prompt: "'; Start-Process calc #",
+                prompt: "'; Start-Process calc # & calc",
                 platform: 'win32',
                 socketClient: pwshSocket
             });
-            expect(pwshResult).to.deep.equal({ method: 'fallback', started: true, prompted: true });
-            expect(sentInputs[0]).to.equal("custom-agent '''; Start-Process calc #'");
+            expect(pwshResult).to.deep.equal({ method: 'fallback', started: true, prompted: false });
+            expect(sentInputs[0]).to.equal('custom-agent');
 
             const cmdSocket = {
                 isConnected: true,
@@ -1098,10 +1098,12 @@ describe('worktreeManager Unit Tests', () => {
             expect(normalizePrBaseBranch('  main  ')).to.equal('main');
 
             const recordedGhArgs: string[][] = [];
+            const recordedGhOpts: any[] = [];
             (cp as any).execFile = (file: string, args: string[], optionsOrCb?: any, cb?: any) => {
                 const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
                 if (file === 'gh') {
                     recordedGhArgs.push(args);
+                    recordedGhOpts.push(typeof optionsOrCb === 'object' ? optionsOrCb : {});
                 }
                 callback?.(null, 'https://github.com/org/repo/pull/1', '');
                 return {} as any;
@@ -1109,6 +1111,8 @@ describe('worktreeManager Unit Tests', () => {
 
             await pushAndCreatePullRequestWithGh('/tmp/wt', 'feat/x', 'origin/main', 'Title');
             expect(recordedGhArgs[0]).to.include.members(['pr', 'create', '--base', 'main', '--head', 'feat/x']);
+            expect(recordedGhOpts[0].timeout).to.equal(60_000);
+            expect(recordedGhOpts[0].maxBuffer).to.equal(5 * 1024 * 1024);
 
             let rejectedDetached = false;
             try {

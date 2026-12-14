@@ -5,9 +5,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import * as crypto from 'crypto';
 import * as toml from 'smol-toml';
 import { isWorkspaceTrusted } from './workspaceTrust';
-import { normalizeConfiguredSessionName } from './socketClient';
+import { normalizeConfiguredSessionName, validateSessionName } from './socketClient';
 
 let originalConfigPathCache: string | null = null;
 let originalEnvConfigPath: string | undefined = undefined;
@@ -90,14 +91,19 @@ export function reloadConfigForSessions(sessionNames?: string | string[], vscode
         return;
     }
     const targets = new Set<string>();
+    const addIfValid = (raw: unknown) => {
+        if (typeof raw !== 'string') return;
+        const trimmed = raw.trim();
+        if (trimmed && validateSessionName(trimmed) === null) {
+            targets.add(trimmed);
+        }
+    };
     if (Array.isArray(sessionNames)) {
         for (const s of sessionNames) {
-            if (typeof s === 'string' && s.trim()) {
-                targets.add(s.trim());
-            }
+            addIfValid(s);
         }
-    } else if (typeof sessionNames === 'string' && sessionNames.trim()) {
-        targets.add(sessionNames.trim());
+    } else {
+        addIfValid(sessionNames);
     }
 
     if (targets.size === 0) {
@@ -181,7 +187,14 @@ export function syncHerdrConfig(
         try {
             await fs.promises.mkdir(storageDir, { recursive: true });
             const embeddedPath = path.join(storageDir, 'herdr_config_embedded.toml');
-            await fs.promises.writeFile(embeddedPath, newContent, 'utf8');
+            const tmpPath = path.join(storageDir, `.herdr_config_embedded.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+            try {
+                await fs.promises.writeFile(tmpPath, newContent, { encoding: 'utf8', mode: 0o600 });
+                await fs.promises.rename(tmpPath, embeddedPath);
+            } catch (writeErr) {
+                try { await fs.promises.unlink(tmpPath); } catch {}
+                throw writeErr;
+            }
 
             if (context.environmentVariableCollection) {
                 context.environmentVariableCollection.replace('HERDR_CONFIG_PATH', embeddedPath);
@@ -249,14 +262,19 @@ export function setupConfigManager(
         }
         if (getSessionNames) {
             const extra = getSessionNames();
+            const addIfValid = (raw: unknown) => {
+                if (typeof raw !== 'string') return;
+                const trimmed = raw.trim();
+                if (trimmed && validateSessionName(trimmed) === null) {
+                    sessions.add(trimmed);
+                }
+            };
             if (Array.isArray(extra)) {
                 for (const s of extra) {
-                    if (typeof s === 'string' && s.trim()) {
-                        sessions.add(s.trim());
-                    }
+                    addIfValid(s);
                 }
-            } else if (typeof extra === 'string' && extra.trim()) {
-                sessions.add(extra.trim());
+            } else {
+                addIfValid(extra);
             }
         }
         return sessions.size > 0 ? Array.from(sessions) : ['vscode'];

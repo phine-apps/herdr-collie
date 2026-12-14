@@ -564,7 +564,9 @@ export function activate(context: vscode.ExtensionContext) {
     };
     updateTreeViewDescriptions();
 
+    const REFRESH_DEBOUNCE_MAX_WAIT_MS = 600;
     let refreshDebounceTimer: NodeJS.Timeout | null = null;
+    let refreshDebounceFirstScheduledAt: number | null = null;
     let pendingIncludeHUDs = false;
     let pendingIncludeSessions = false;
     let pendingSnapshotMaxAgeMs = 0;
@@ -572,6 +574,9 @@ export function activate(context: vscode.ExtensionContext) {
         delayMs = 120,
         options?: { includeHUDs?: boolean; includeSessions?: boolean; snapshotMaxAgeMs?: number }
     ) => {
+        if (isDisposed) {
+            return;
+        }
         if (options?.includeHUDs ?? true) {
             pendingIncludeHUDs = true;
         }
@@ -581,11 +586,21 @@ export function activate(context: vscode.ExtensionContext) {
         if (typeof options?.snapshotMaxAgeMs === 'number') {
             pendingSnapshotMaxAgeMs = Math.max(pendingSnapshotMaxAgeMs, options.snapshotMaxAgeMs);
         }
+        const now = Date.now();
+        if (refreshDebounceFirstScheduledAt === null) {
+            refreshDebounceFirstScheduledAt = now;
+        }
+        const remainingMaxWait = Math.max(0, REFRESH_DEBOUNCE_MAX_WAIT_MS - (now - refreshDebounceFirstScheduledAt));
+        const effectiveDelayMs = Math.min(delayMs, remainingMaxWait);
         if (refreshDebounceTimer) {
             clearTimeout(refreshDebounceTimer);
         }
         refreshDebounceTimer = setTimeout(() => {
             refreshDebounceTimer = null;
+            refreshDebounceFirstScheduledAt = null;
+            if (isDisposed) {
+                return;
+            }
             const includeHUDs = pendingIncludeHUDs;
             const includeSessions = pendingIncludeSessions;
             const snapshotMaxAgeMs = pendingSnapshotMaxAgeMs;
@@ -593,7 +608,7 @@ export function activate(context: vscode.ExtensionContext) {
             pendingIncludeSessions = false;
             pendingSnapshotMaxAgeMs = 0;
             refreshAllProviders({ includeHUDs, includeSessions, snapshotMaxAgeMs });
-        }, delayMs);
+        }, effectiveDelayMs);
     };
 
     context.subscriptions.push(
@@ -702,14 +717,24 @@ export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push({
         dispose: () => {
             clearInterval(statusPollInterval);
-            if (refreshDebounceTimer) clearTimeout(refreshDebounceTimer);
-            if (syncSelectionTimer) clearTimeout(syncSelectionTimer);
+            if (refreshDebounceTimer) {
+                clearTimeout(refreshDebounceTimer);
+                refreshDebounceTimer = null;
+            }
+            refreshDebounceFirstScheduledAt = null;
+            if (syncSelectionTimer) {
+                clearTimeout(syncSelectionTimer);
+                syncSelectionTimer = null;
+            }
         }
     });
 
     const sessionSwitchCoordinator = createSessionSwitchCoordinator();
 
     const replaceSessionSocket = (newSession: string, options?: { connect?: boolean }) => {
+        if (isDisposed) {
+            return;
+        }
         focusHistoryCoordinator.cancelPending();
         socketListenerDisposable?.dispose();
         socketClient.dispose();
@@ -743,16 +768,19 @@ export function activate(context: vscode.ExtensionContext) {
         targetSession: string,
         onActivated: () => void
     ): Promise<boolean> => {
+        if (isDisposed) {
+            return Promise.resolve(false);
+        }
         let serverStarted = false;
         const switchPromise = sessionSwitchCoordinator.runSwitch(targetSession, async (isLatest) => {
             serverStarted = await ensureSessionServerAfterConfigReady(targetSession);
-            if (!isLatest()) {
+            if (isDisposed || !isLatest()) {
                 return;
             }
             activeSidebarSession = targetSession;
             onActivated();
         });
-        sessionServerReadyPromise = switchPromise.then((applied) => applied && serverStarted).catch(() => false);
+        sessionServerReadyPromise = switchPromise.then((applied) => !isDisposed && applied && serverStarted).catch(() => false);
         return switchPromise;
     };
 
@@ -813,12 +841,19 @@ export function activate(context: vscode.ExtensionContext) {
             deleteBtn
         );
 
-        if (answer !== deleteBtn) return;
+        if (answer !== deleteBtn || isDisposed) return;
 
         await new Promise<void>((resolve) => {
             execHerdr(['session', 'stop', trimmedSession], { skipAutoStart: true }, () => {
+                if (isDisposed) {
+                    resolve();
+                    return;
+                }
                 execHerdr(['session', 'delete', trimmedSession], { skipAutoStart: true }, async (err) => {
                     try {
+                        if (isDisposed) {
+                            return;
+                        }
                         if (err) {
                             vscode.window.showErrorMessage(l10n.t('Failed to delete session: {0}', err.message));
                             return;

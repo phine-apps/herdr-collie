@@ -214,6 +214,8 @@ export class AgentHUD implements vscode.Disposable {
     private disconnectListener?: () => void;
     private errorListener?: () => void;
     private eventRefreshTimer: NodeJS.Timeout | null = null;
+    private eventRefreshFirstScheduledAt: number | null = null;
+    private readonly eventRefreshMaxWaitMs = 500;
 
     constructor(
         private socketClient: HerdrSocketClient,
@@ -256,14 +258,22 @@ export class AgentHUD implements vscode.Disposable {
 
     private scheduleEventRefresh(delayMs: number = 30): void {
         if (this.isDisposed) return;
+        const now = Date.now();
+        if (this.eventRefreshFirstScheduledAt === null) {
+            this.eventRefreshFirstScheduledAt = now;
+        }
+        const remainingMaxWait = Math.max(0, this.eventRefreshMaxWaitMs - (now - this.eventRefreshFirstScheduledAt));
+        const effectiveDelayMs = Math.min(delayMs, remainingMaxWait);
         if (this.eventRefreshTimer) {
             clearTimeout(this.eventRefreshTimer);
         }
         this.eventRefreshTimer = setTimeout(() => {
             this.eventRefreshTimer = null;
+            this.eventRefreshFirstScheduledAt = null;
+            if (this.isDisposed) return;
             const maxAgeMs = (this.pendingSocketErrorAgents.size > 0 || this.pendingAcknowledgedErrors.size > 0) ? 0 : 150;
             void this.refresh({ maxAgeMs });
-        }, delayMs);
+        }, effectiveDelayMs);
     }
 
     private setupSocketEvents(client: HerdrSocketClient): void {
@@ -279,6 +289,7 @@ export class AgentHUD implements vscode.Disposable {
                 clearTimeout(this.eventRefreshTimer);
                 this.eventRefreshTimer = null;
             }
+            this.eventRefreshFirstScheduledAt = null;
             this.previousAgentStates.clear();
             this.notifiedBlockedAgents.clear();
             this.notifiedErrorAgents.clear();
@@ -310,6 +321,7 @@ export class AgentHUD implements vscode.Disposable {
             clearTimeout(this.eventRefreshTimer);
             this.eventRefreshTimer = null;
         }
+        this.eventRefreshFirstScheduledAt = null;
         if (this.socketClient && typeof this.socketClient.off === 'function') {
             if (this.connectListener) {
                 this.socketClient.off('connect', this.connectListener);

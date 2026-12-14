@@ -23,6 +23,7 @@ import {
     computeWorktreeScopeId,
     cleanDiffCache,
     getDiffCacheDir,
+    prepareOriginalFileForDiff,
     buildReviewChangeTree,
     ReviewFolderTreeItem
 } from '../../reviewManager';
@@ -397,6 +398,34 @@ describe('reviewManager Unit Tests', () => {
             // Clean up newFile
             cleanDiffCache(0);
             expect(fs.existsSync(newFile)).to.be.false;
+        });
+
+        it('uses a private randomized 0700 diff cache dir and writes 0600 temp files on POSIX', async () => {
+            const cacheDir = getDiffCacheDir();
+            expect(path.basename(cacheDir)).to.match(/^herdr-collie-diff-.+/);
+            if (process.platform !== 'win32') {
+                const dirMode = fs.lstatSync(cacheDir).mode & 0o777;
+                expect(dirMode).to.equal(0o700);
+            }
+
+            const origExecFile = cp.execFile;
+            (cp as any).execFile = (_file: string, _args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                callback?.(null, 'secret content\n', '');
+                return {} as any;
+            };
+            try {
+                const tempFile = await prepareOriginalFileForDiff('/tmp/fake-repo', 'src/secret.ts', 'HEAD');
+                expect(tempFile).to.be.a('string');
+                expect(path.dirname(tempFile!)).to.equal(cacheDir);
+                if (process.platform !== 'win32') {
+                    const fileMode = fs.lstatSync(tempFile!).mode & 0o777;
+                    expect(fileMode).to.equal(0o600);
+                }
+                cleanDiffCache(0);
+            } finally {
+                (cp as any).execFile = origExecFile;
+            }
         });
     });
 

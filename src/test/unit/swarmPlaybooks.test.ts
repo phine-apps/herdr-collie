@@ -449,6 +449,76 @@ describe('swarmPlaybooks Unit Tests', () => {
             expect(duoRes.warnings).to.have.lengthOf(2);
             expect(duoRes.warnings?.[0]).to.include('failed to deliver the initial prompt');
         });
+
+        it('rolls back newly created worktrees when createHerdrWorkspace returns an empty rootPaneId in both playbooks', async () => {
+            const rollbacks: Array<{ repoRoot: string; wtPath: string; branch?: string; deleteBranch?: boolean }> = [];
+            const candidates = buildBestOfNPlan({
+                repoRoot: '/repos/demo',
+                baseBranch: 'main',
+                branchPrefix: 'swarm/nopane',
+                existingBranches: [],
+                locationPref: 'sibling',
+                agents: [{ cmd: 'claude', agentKind: 'claude' }],
+                taskPrompt: 'Rollback test'
+            });
+
+            const bestRes = await executeBestOfNPlaybook({
+                sessionName: 'vscode',
+                repoRoot: '/repos/demo',
+                baseBranch: 'main',
+                locationPref: 'sibling',
+                candidates,
+                deps: {
+                    createWorktreeFn: async () => {},
+                    createHerdrWorkspaceFn: async () => ({ workspaceId: 'w1', rootPaneId: '' }),
+                    rollbackWorktreeFn: async (repoRoot, wtPath, branch, deleteBranch) => {
+                        rollbacks.push({ repoRoot, wtPath, branch, deleteBranch });
+                    }
+                }
+            });
+            expect(bestRes.launched).to.be.empty;
+            expect(bestRes.failures).to.have.lengthOf(1);
+            expect(rollbacks).to.deep.equal([{
+                repoRoot: '/repos/demo',
+                wtPath: candidates[0].worktreePath,
+                branch: candidates[0].branchName,
+                deleteBranch: true
+            }]);
+
+            rollbacks.length = 0;
+            const duoPlan = buildImplementReviewPlan({
+                topology: 'new-worktree',
+                repoRoot: '/repos/demo',
+                branchName: 'feat/duo-nopane',
+                baseBranch: 'main',
+                locationPref: 'sibling',
+                implementer: { cmd: 'claude', agentKind: 'claude' },
+                reviewer: { cmd: 'codex', agentKind: 'codex' },
+                taskPrompt: 'Rollback duo test'
+            });
+
+            const duoRes = await executeImplementReviewPlaybook({
+                sessionName: 'vscode',
+                repoRoot: '/repos/demo',
+                locationPref: 'sibling',
+                plan: duoPlan,
+                deps: {
+                    createWorktreeFn: async () => {},
+                    createHerdrWorkspaceFn: async () => ({ workspaceId: 'w2', rootPaneId: '' }),
+                    rollbackWorktreeFn: async (repoRoot, wtPath, branch, deleteBranch) => {
+                        rollbacks.push({ repoRoot, wtPath, branch, deleteBranch });
+                    }
+                }
+            });
+            expect(duoRes.launched).to.be.empty;
+            expect(duoRes.failures).to.have.lengthOf(1);
+            expect(rollbacks).to.deep.equal([{
+                repoRoot: '/repos/demo',
+                wtPath: duoPlan.worktreePath,
+                branch: 'feat/duo-nopane',
+                deleteBranch: true
+            }]);
+        });
     });
 
     describe('createHerdrWorkspace & splitHerdrPane helpers', () => {
