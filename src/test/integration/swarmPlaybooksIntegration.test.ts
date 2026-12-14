@@ -176,11 +176,16 @@ describe('Swarm Playbooks Integration Tests (Real Git Worktrees)', function() {
                     return origExecFile.call(cp, file, args, optsOrCb, cb);
                 }
                 const callback = typeof optsOrCb === 'function' ? optsOrCb : cb;
+                if ((file === 'which' || file === 'where') && (args[0] === 'claude' || args[0] === 'codex')) {
+                    callback?.(null, args[0], '');
+                    return {} as any;
+                }
                 callback?.(new Error('not found'), '', '');
                 return {} as any;
             };
 
             const quickPickDescriptions: string[] = [];
+            let agentPickCount = 0;
             mockVscode.window.showQuickPick = async (items: any[]) => {
                 const duoItem = items.find((i: any) => i.playbook === 'implement-review');
                 if (duoItem) return duoItem;
@@ -189,20 +194,17 @@ describe('Swarm Playbooks Integration Tests (Real Git Worktrees)', function() {
                     quickPickDescriptions.push(currentWsItem.description);
                     return currentWsItem;
                 }
-                return items.find((i: any) => i.cmd === 'CUSTOM') || items[0];
+                agentPickCount++;
+                const targetCmd = agentPickCount === 1 ? 'claude' : 'codex';
+                return items.find((i: any) => i.cmd === targetCmd) || items[0];
             };
 
-            let inputIdx = 0;
-            mockVscode.window.showInputBox = async () => {
-                inputIdx++;
-                if (inputIdx === 1) return 'impl-cli';
-                if (inputIdx === 2) return 'rev-cli';
-                return 'Work inside linked worktree';
-            };
+            mockVscode.window.showInputBox = async () => 'Work inside linked worktree';
 
             const createdWorkspaces: Array<{ cwd: string; label?: string }> = [];
             const splitCalls: Array<{ cwd?: string }> = [];
-            const paneInputs: Array<{ paneId: string; text: string }> = [];
+            const startedAgents: Array<{ name: string; kind: string; paneId: string }> = [];
+            const sentPrompts: Array<{ agentName: string; prompt: string }> = [];
             const fakeSocket: any = {
                 isConnected: true,
                 listIntegrations: async () => [],
@@ -225,8 +227,11 @@ describe('Swarm Playbooks Integration Tests (Real Git Worktrees)', function() {
                     splitCalls.push({ cwd: opts.cwd });
                     return { pane: { pane_id: 'w-linked:p2' } };
                 },
-                sendPaneInput: async (paneId: string, text: string) => {
-                    paneInputs.push({ paneId, text });
+                startAgent: async (opts: any) => {
+                    startedAgents.push({ name: opts.name, kind: opts.kind, paneId: opts.paneId });
+                },
+                sendAgentPrompt: async (agentName: string, prompt: string) => {
+                    sentPrompts.push({ agentName, prompt });
                 }
             };
 
@@ -237,8 +242,13 @@ describe('Swarm Playbooks Integration Tests (Real Git Worktrees)', function() {
             expect(createdWorkspaces[0].cwd).to.equal(realLinkedWtDir);
             expect(createdWorkspaces[0].label).to.equal(`${path.basename(realLinkedWtDir)} (feat/active-linked-wt)`);
             expect(splitCalls).to.deep.equal([{ cwd: realLinkedWtDir }]);
-            expect(paneInputs).to.have.lengthOf(2);
-            expect(paneInputs[1].text).to.include(realLinkedWtDir);
+            expect(startedAgents).to.have.lengthOf(2);
+            expect(startedAgents.map(a => ({ kind: a.kind, paneId: a.paneId }))).to.deep.equal([
+                { kind: 'claude', paneId: 'w-linked:p1' },
+                { kind: 'codex', paneId: 'w-linked:p2' }
+            ]);
+            expect(sentPrompts).to.have.lengthOf(2);
+            expect(sentPrompts[1].prompt).to.include(realLinkedWtDir);
         } finally {
             (cp as any).execFile = origExecFile;
             mockVscode.window.showQuickPick = origShowQuickPick;
