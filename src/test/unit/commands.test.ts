@@ -21,6 +21,7 @@ import { runGitCmd } from '../../executors';
 import { FocusHistory, FocusHistoryCoordinator } from '../../focusHistory';
 import { AgentPeekProvider, buildAgentPeekUri } from '../../agentPeekProvider';
 import { recordNonProgrammaticCollieAttach } from '../../extension';
+import { HerdrWorkspaceProvider } from '../../sidebarProviders';
 
 describe('Command Handler Unit & Multi-Root Tests', () => {
     let originalRegisterCommand: any;
@@ -42,6 +43,7 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
     });
 
     afterEach(() => {
+        resetMockState();
         if (originalRegisterCommand !== undefined) {
             (mockVscode.commands as any).registerCommand = originalRegisterCommand;
         } else {
@@ -1888,6 +1890,134 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
             }
             mockVscode.commands.executeCommand = origExecuteCommand;
             mockVscode.env.clipboard = origClipboard;
+        }
+    });
+
+    it('filterWorkspaces, clearWorkspaceFilter, filterAgents, and clearAgentFilter support live InputBox filtering, Escape revert, and context sync', async () => {
+        const fakeSocket = { isConnected: false, getSnapshot: async () => null } as any;
+        const wsProvider = new HerdrWorkspaceProvider('workspaces', fakeSocket, () => 'vscode');
+        const agProvider = new HerdrWorkspaceProvider('agents', fakeSocket, () => 'vscode');
+        const origCreateInputBox = (mockVscode.window as any).createInputBox;
+
+        let activeInputBox: any;
+        (mockVscode.window as any).createInputBox = () => {
+            const changeListeners: Array<(v: string) => void> = [];
+            const acceptListeners: Array<() => void> = [];
+            const hideListeners: Array<() => void> = [];
+            activeInputBox = {
+                title: '',
+                prompt: '',
+                placeholder: '',
+                value: '',
+                onDidChangeValue: (cb: (v: string) => void) => { changeListeners.push(cb); return { dispose: () => {} }; },
+                onDidAccept: (cb: () => void) => { acceptListeners.push(cb); return { dispose: () => {} }; },
+                onDidHide: (cb: () => void) => { hideListeners.push(cb); return { dispose: () => {} }; },
+                show: () => {},
+                hide: () => { for (const cb of [...hideListeners]) cb(); },
+                dispose: () => {},
+                _emitChange: (v: string) => {
+                    activeInputBox.value = v;
+                    for (const cb of [...changeListeners]) cb(v);
+                },
+                _emitAccept: () => {
+                    for (const cb of [...acceptListeners]) cb();
+                }
+            };
+            return activeInputBox;
+        };
+
+        let descriptionUpdates = 0;
+        const getLastContextValue = (key: string): boolean | undefined => {
+            const matches = mockState.executedCommands.filter(
+                c => c.command === 'setContext' && c.args[0] === key
+            );
+            return matches.length > 0 ? matches[matches.length - 1].args[1] : undefined;
+        };
+
+        try {
+            const fakeContext = { subscriptions: [] } as any;
+            registerSessionCommands(fakeContext, createMockCommandContext({
+                workspaceProvider: wsProvider,
+                agentProvider: agProvider,
+                updateTreeViewDescriptions: () => { descriptionUpdates++; }
+            }));
+
+            // 1. Live filtering on workspaces + Enter accept (ignoreFocusOut prevents blur revert on sidebar click)
+            const wsFilterPromise = registeredHandlers.get('herdr-collie.filterWorkspaces')!();
+            await Promise.resolve();
+            expect(activeInputBox.ignoreFocusOut).to.equal(true);
+            activeInputBox._emitChange('back');
+            expect(wsProvider.getFilterQuery()).to.equal('back');
+            expect(getLastContextValue('herdr-collie.workspaceFilterActive')).to.equal(true);
+            activeInputBox._emitAccept();
+            await wsFilterPromise;
+            expect(wsProvider.getFilterQuery()).to.equal('back');
+
+            // 2. Escape reverts to previous filter ('back')
+            const wsRevertPromise = registeredHandlers.get('herdr-collie.filterWorkspaces')!();
+            await Promise.resolve();
+            expect(activeInputBox.value).to.equal('back');
+            activeInputBox._emitChange('temporary');
+            expect(wsProvider.getFilterQuery()).to.equal('temporary');
+            activeInputBox.hide(); // Simulate Escape without accept
+            await wsRevertPromise;
+            expect(wsProvider.getFilterQuery()).to.equal('back');
+
+            // 2b. Invoking clearWorkspaceFilter while InputBox is open clears filter without reverting to previousQuery
+            const wsClearWhileOpenPromise = registeredHandlers.get('herdr-collie.filterWorkspaces')!();
+            await Promise.resolve();
+            activeInputBox._emitChange('zzz');
+            expect(wsProvider.getFilterQuery()).to.equal('zzz');
+            registeredHandlers.get('herdr-collie.clearWorkspaceFilter')!();
+            await wsClearWhileOpenPromise;
+            expect(wsProvider.getFilterQuery()).to.equal('');
+            expect(getLastContextValue('herdr-collie.workspaceFilterActive')).to.equal(false);
+
+            // 2c. Re-entering filterWorkspaces while InputBox is already open preserves typed query instead of reverting
+            const firstBoxPromise = registeredHandlers.get('herdr-collie.filterWorkspaces')!();
+            await Promise.resolve();
+            activeInputBox._emitChange('api');
+            expect(wsProvider.getFilterQuery()).to.equal('api');
+            const secondBoxPromise = registeredHandlers.get('herdr-collie.filterWorkspaces')!();
+            await Promise.resolve();
+            await firstBoxPromise;
+            expect(wsProvider.getFilterQuery()).to.equal('api');
+            expect(activeInputBox.value).to.equal('api');
+            activeInputBox._emitAccept();
+            await secondBoxPromise;
+            expect(wsProvider.getFilterQuery()).to.equal('api');
+
+            // 3. Clear workspace filter
+            registeredHandlers.get('herdr-collie.clearWorkspaceFilter')!();
+            expect(wsProvider.getFilterQuery()).to.equal('');
+            expect(getLastContextValue('herdr-collie.workspaceFilterActive')).to.equal(false);
+
+            // 4. Direct queryArg & clear for agents
+            await registeredHandlers.get('herdr-collie.filterAgents')!('claude auth');
+            expect(agProvider.getFilterQuery()).to.equal('claude auth');
+            expect(getLastContextValue('herdr-collie.agentFilterActive')).to.equal(true);
+
+            registeredHandlers.get('herdr-collie.clearAgentFilter')!();
+            expect(agProvider.getFilterQuery()).to.equal('');
+            expect(getLastContextValue('herdr-collie.agentFilterActive')).to.equal(false);
+            expect(descriptionUpdates).to.be.greaterThan(0);
+
+            // 5. Restricted Mode blocks filterWorkspaces / filterAgents when trust is denied
+            mockVscode.workspace.isTrusted = false;
+            mockState.workspaceTrustRequestResponse = false;
+            await registeredHandlers.get('herdr-collie.filterWorkspaces')!('blocked-in-restricted');
+            await registeredHandlers.get('herdr-collie.filterAgents')!('blocked-in-restricted');
+            expect(wsProvider.getFilterQuery()).to.equal('');
+            expect(agProvider.getFilterQuery()).to.equal('');
+            expect(mockState.requestWorkspaceTrustCalls).to.have.lengthOf(2);
+        } finally {
+            if (origCreateInputBox !== undefined) {
+                (mockVscode.window as any).createInputBox = origCreateInputBox;
+            } else {
+                delete (mockVscode.window as any).createInputBox;
+            }
+            wsProvider.dispose();
+            agProvider.dispose();
         }
     });
 });

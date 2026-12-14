@@ -103,14 +103,48 @@ function getAgentContextValue(agent: ParsedAgent): 'blockedAgent' | 'errorAgent'
     return 'agent';
 }
 
+export function formatFilterQueryPreview(query: string, maxLength = 32): string {
+    const trimmed = (query || '').trim();
+    if (trimmed.length <= maxLength) {
+        return trimmed;
+    }
+    return `${trimmed.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
+}
+
+export function matchesSearchFilter(
+    query: string,
+    fields: ReadonlyArray<string | undefined | null>
+): boolean {
+    const normalizedQuery = query.trim().toLowerCase();
+    if (!normalizedQuery) {
+        return true;
+    }
+    const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) {
+        return true;
+    }
+    const searchableFields = fields
+        .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+        .map(f => f.toLowerCase());
+    if (searchableFields.length === 0) {
+        return false;
+    }
+    return tokens.every(token => searchableFields.some(field => field.includes(token)));
+}
+
 export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.Disposable {
     private _onDidChangeTreeData: vscode.EventEmitter<vscode.TreeItem | undefined | null | void> = new vscode.EventEmitter<vscode.TreeItem | undefined | null | void>();
     readonly onDidChangeTreeData: vscode.Event<vscode.TreeItem | undefined | null | void> = this._onDidChangeTreeData.event;
     private _onDidUpdateItems: vscode.EventEmitter<void> = new vscode.EventEmitter<void>();
     readonly onDidUpdateItems: vscode.Event<void> = this._onDidUpdateItems.event;
     private sortOrder: AgentSortOrder = 'grouped';
+    private filterQuery = '';
     private currentItems: HerdrWorkspaceTreeItem[] = [];
+    private visibleItems: HerdrWorkspaceTreeItem[] = [];
     private lastRenderedItems: vscode.TreeItem[] = [];
+    private cachedSearchFields: WeakMap<HerdrWorkspaceTreeItem, ReadonlyArray<string | undefined | null>> = new WeakMap();
+    private hasLoadedItems = false;
+    private pendingInMemoryRefilter = false;
     private nextSnapshotMaxAgeMs = 0;
     private refreshSequence = 0;
     private isDisposed = false;
@@ -138,6 +172,41 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
         return this.currentItems;
     }
 
+    getVisibleItems(): HerdrWorkspaceTreeItem[] {
+        return this.visibleItems;
+    }
+
+    getFilterQuery(): string {
+        return this.filterQuery;
+    }
+
+    hasActiveFilter(): boolean {
+        return this.filterQuery.length > 0;
+    }
+
+    setFilterQuery(query: string, options?: { refresh?: boolean }): void {
+        if (this.isDisposed) return;
+        const normalized = (query || '').trim();
+        if (normalized === this.filterQuery) {
+            return;
+        }
+        this.filterQuery = normalized;
+        if (options?.refresh === false) {
+            return;
+        }
+        if (this.hasLoadedItems) {
+            this.refreshSequence++;
+            this.pendingInMemoryRefilter = true;
+            this._onDidChangeTreeData.fire();
+            return;
+        }
+        this.refresh({ maxAgeMs: 2000 });
+    }
+
+    clearFilter(options?: { refresh?: boolean }): void {
+        this.setFilterQuery('', options);
+    }
+
     setSortOrder(newOrder: AgentSortOrder) {
         this.sortOrder = newOrder;
         this.refresh();
@@ -157,7 +226,11 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
         if (this.isDisposed) return;
         this.refreshSequence++;
         this.currentItems = [];
+        this.visibleItems = [];
         this.lastRenderedItems = [];
+        this.cachedSearchFields = new WeakMap();
+        this.hasLoadedItems = false;
+        this.pendingInMemoryRefilter = false;
         this.socketClient = newSocketClient;
         if (options?.refresh !== false) {
             this.refresh();
@@ -167,6 +240,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
     refresh(options?: { maxAgeMs?: number }): void {
         if (this.isDisposed) return;
         this.refreshSequence++;
+        this.pendingInMemoryRefilter = false;
         this.nextSnapshotMaxAgeMs = options?.maxAgeMs ?? 0;
         this._onDidChangeTreeData.fire();
     }
@@ -175,9 +249,72 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
         this.isDisposed = true;
         this.refreshSequence++;
         this.currentItems = [];
+        this.visibleItems = [];
         this.lastRenderedItems = [];
+        this.cachedSearchFields = new WeakMap();
+        this.hasLoadedItems = false;
+        this.pendingInMemoryRefilter = false;
         this._onDidChangeTreeData.dispose();
         this._onDidUpdateItems.dispose();
+    }
+
+    private finalizeItems(
+        allItems: HerdrWorkspaceTreeItem[],
+        searchFieldsByItem: WeakMap<HerdrWorkspaceTreeItem, ReadonlyArray<string | undefined | null>>
+    ): vscode.TreeItem[] {
+        this.currentItems = allItems;
+        this.cachedSearchFields = searchFieldsByItem;
+        this.hasLoadedItems = true;
+
+        if (allItems.length === 0) {
+            this.visibleItems = [];
+            const emptyLabel = this.type === 'workspaces'
+                ? l10n.t('(No workspaces found)')
+                : l10n.t('(No agents running)');
+            const emptyItem = new vscode.TreeItem(emptyLabel, vscode.TreeItemCollapsibleState.None);
+            emptyItem.iconPath = new vscode.ThemeIcon('info');
+            this.lastRenderedItems = [emptyItem];
+            this._onDidUpdateItems.fire();
+            return [emptyItem];
+        }
+
+        if (this.filterQuery) {
+            const filtered = allItems.filter(item =>
+                matchesSearchFilter(
+                    this.filterQuery,
+                    searchFieldsByItem.get(item) || [String(item.label), item.branchName, item.cwd, item.rawId]
+                )
+            );
+            this.visibleItems = filtered;
+
+            if (filtered.length === 0) {
+                const queryPreview = formatFilterQueryPreview(this.filterQuery);
+                const noMatchLabel = this.type === 'workspaces'
+                    ? l10n.t('(No workspaces matching "{0}")', queryPreview)
+                    : l10n.t('(No agents matching "{0}")', queryPreview);
+                const noMatchItem = new vscode.TreeItem(noMatchLabel, vscode.TreeItemCollapsibleState.None);
+                noMatchItem.description = l10n.t('Click to clear filter');
+                noMatchItem.iconPath = new vscode.ThemeIcon('filter');
+                noMatchItem.command = {
+                    command: this.type === 'workspaces'
+                        ? 'herdr-collie.clearWorkspaceFilter'
+                        : 'herdr-collie.clearAgentFilter',
+                    title: l10n.t('Clear Filter')
+                };
+                this.lastRenderedItems = [noMatchItem];
+                this._onDidUpdateItems.fire();
+                return [noMatchItem];
+            }
+
+            this.lastRenderedItems = filtered;
+            this._onDidUpdateItems.fire();
+            return filtered;
+        }
+
+        this.visibleItems = allItems;
+        this.lastRenderedItems = allItems;
+        this._onDidUpdateItems.fire();
+        return allItems;
     }
 
     getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
@@ -203,6 +340,12 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
             }
             return [];
         }
+
+        if (this.pendingInMemoryRefilter && this.hasLoadedItems) {
+            this.pendingInMemoryRefilter = false;
+            return this.finalizeItems(this.currentItems, this.cachedSearchFields);
+        }
+        this.pendingInMemoryRefilter = false;
 
         const seq = ++this.refreshSequence;
         const isStale = (): boolean => this.isDisposed || seq !== this.refreshSequence;
@@ -230,50 +373,41 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                             return getStaleFallback();
                         }
                         const currentRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+                        const searchFieldsByItem = new WeakMap<HerdrWorkspaceTreeItem, ReadonlyArray<string | undefined | null>>();
 
-                        if (parsedWorkspaces.length > 0) {
-                            const items = parsedWorkspaces.map(ws => {
-                                const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAgents, currentRoot);
-                                const contextValue = displayInfo.isWorktree ? 'worktreeWorkspace' : 'workspace';
-                                const wsTabs = parsedTabs.filter(t => t.workspaceId === ws.id);
-                                const collapsibleState = wsTabs.length > 1 ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None;
+                        const items = parsedWorkspaces.map(ws => {
+                            const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAgents, currentRoot);
+                            const contextValue = displayInfo.isWorktree ? 'worktreeWorkspace' : 'workspace';
+                            const wsTabs = parsedTabs.filter(t => t.workspaceId === ws.id);
+                            const collapsibleState = wsTabs.length > 1 ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None;
 
-                                const item = new HerdrWorkspaceTreeItem(
-                                    displayInfo.label,
-                                    ws.id,
-                                    collapsibleState,
-                                    contextValue,
-                                    ws.cwd,
-                                    displayInfo.branchName,
-                                    displayInfo.isWorktree,
-                                    displayInfo.isFocused,
-                                    displayInfo.isCurrentWindow,
-                                    undefined,
-                                    undefined,
-                                    wsTabs
-                                );
+                            const item = new HerdrWorkspaceTreeItem(
+                                displayInfo.label,
+                                ws.id,
+                                collapsibleState,
+                                contextValue,
+                                ws.cwd,
+                                displayInfo.branchName,
+                                displayInfo.isWorktree,
+                                displayInfo.isFocused,
+                                displayInfo.isCurrentWindow,
+                                undefined,
+                                undefined,
+                                wsTabs
+                            );
 
-                                item.description = displayInfo.description;
-                                item.tooltip = displayInfo.tooltip;
-                                item.iconPath = this.getIconPath(displayInfo.statusIconFile);
-                                item.command = {
-                                    command: 'herdr-collie.attachWorkspace',
-                                    title: l10n.t('Attach'),
-                                    arguments: [ws.id, false, ws.label, sessionName]
-                                };
-                                return item;
-                            });
-                            this.currentItems = items;
-                            this.lastRenderedItems = items;
-                            this._onDidUpdateItems.fire();
-                            return items;
-                        }
-                        this.currentItems = [];
-                        const emptyItem = new vscode.TreeItem(l10n.t('(No workspaces found)'), vscode.TreeItemCollapsibleState.None);
-                        emptyItem.iconPath = new vscode.ThemeIcon('info');
-                        this.lastRenderedItems = [emptyItem];
-                        this._onDidUpdateItems.fire();
-                        return [emptyItem];
+                            item.description = displayInfo.description;
+                            item.tooltip = displayInfo.tooltip;
+                            item.iconPath = this.getIconPath(displayInfo.statusIconFile);
+                            item.command = {
+                                command: 'herdr-collie.attachWorkspace',
+                                title: l10n.t('Attach'),
+                                arguments: [ws.id, false, ws.label, sessionName]
+                            };
+                            searchFieldsByItem.set(item, [ws.label, displayInfo.label, displayInfo.branchName, ws.cwd, ws.id]);
+                            return item;
+                        });
+                        return this.finalizeItems(items, searchFieldsByItem);
                     }
 
                     if (this.type === 'agents') {
@@ -285,48 +419,51 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                         if (isStale()) {
                             return getStaleFallback();
                         }
+                        const searchFieldsByItem = new WeakMap<HerdrWorkspaceTreeItem, ReadonlyArray<string | undefined | null>>();
 
-                        if (sortedAgents.length > 0) {
-                            const items = sortedAgents.map(a => {
-                                const displayInfo = formatAgentDisplay(a, worktrees);
+                        const items = sortedAgents.map(a => {
+                            const displayInfo = formatAgentDisplay(a, worktrees);
 
-                                const item = new HerdrWorkspaceTreeItem(
-                                    displayInfo.agentName,
-                                    a.id,
-                                    vscode.TreeItemCollapsibleState.None,
-                                    getAgentContextValue(a),
-                                    a.workspaceCwd,
-                                    displayInfo.branchName,
-                                    false,
-                                    false,
-                                    false,
-                                    a.workspaceId,
-                                    undefined
-                                );
-                                item.description = displayInfo.description;
-                                item.tooltip = displayInfo.tooltip;
-                                item.iconPath = this.getIconPath(displayInfo.statusIconFile);
-                                (item as any).accessibilityInformation = {
-                                    label: displayInfo.description ? `${displayInfo.agentName}, ${displayInfo.description}` : displayInfo.agentName
-                                };
-                                item.command = {
-                                    command: 'herdr-collie.attachWorkspace',
-                                    title: l10n.t('Attach'),
-                                    arguments: [a.id, true, displayInfo.displayLabel, sessionName, a.workspaceId]
-                                };
-                                return item;
-                            });
-                            this.currentItems = items;
-                            this.lastRenderedItems = items;
-                            this._onDidUpdateItems.fire();
-                            return items;
-                        }
-                        this.currentItems = [];
-                        const emptyItem = new vscode.TreeItem(l10n.t('(No agents running)'), vscode.TreeItemCollapsibleState.None);
-                        emptyItem.iconPath = new vscode.ThemeIcon('info');
-                        this.lastRenderedItems = [emptyItem];
-                        this._onDidUpdateItems.fire();
-                        return [emptyItem];
+                            const item = new HerdrWorkspaceTreeItem(
+                                displayInfo.agentName,
+                                a.id,
+                                vscode.TreeItemCollapsibleState.None,
+                                getAgentContextValue(a),
+                                a.workspaceCwd,
+                                displayInfo.branchName,
+                                false,
+                                false,
+                                false,
+                                a.workspaceId,
+                                undefined
+                            );
+                            item.description = displayInfo.description;
+                            item.tooltip = displayInfo.tooltip;
+                            item.iconPath = this.getIconPath(displayInfo.statusIconFile);
+                            (item as any).accessibilityInformation = {
+                                label: displayInfo.description ? `${displayInfo.agentName}, ${displayInfo.description}` : displayInfo.agentName
+                            };
+                            item.command = {
+                                command: 'herdr-collie.attachWorkspace',
+                                title: l10n.t('Attach'),
+                                arguments: [a.id, true, displayInfo.displayLabel, sessionName, a.workspaceId]
+                            };
+                            searchFieldsByItem.set(item, [
+                                a.name,
+                                displayInfo.agentName,
+                                a.workspaceLabel,
+                                displayInfo.branchName,
+                                a.status,
+                                a.statusType,
+                                a.blockedKind,
+                                a.unacknowledgedReason,
+                                displayInfo.description,
+                                a.workspaceCwd,
+                                a.id
+                            ]);
+                            return item;
+                        });
+                        return this.finalizeItems(items, searchFieldsByItem);
                     }
                 }
             }
@@ -341,6 +478,7 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
         // 2. CLI Fallback if socket is not connected
         if (!isWorkspaceTrusted(vscode)) {
             this.currentItems = [];
+            this.visibleItems = [];
             const restrictedItem = new vscode.TreeItem(
                 l10n.t('(Restricted Mode — trust workspace to connect Herdr)'),
                 vscode.TreeItemCollapsibleState.None
@@ -377,7 +515,8 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                             return;
                         }
                         const currentRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-                        const items: vscode.TreeItem[] = [];
+                        const items: HerdrWorkspaceTreeItem[] = [];
+                        const searchFieldsByItem = new WeakMap<HerdrWorkspaceTreeItem, ReadonlyArray<string | undefined | null>>();
 
                         parsedWorkspaces.forEach(ws => {
                             const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAgents, currentRoot);
@@ -407,18 +546,11 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                                 title: l10n.t('Attach'),
                                 arguments: [ws.id, false, ws.label, sessionName]
                             };
+                            searchFieldsByItem.set(item, [ws.label, displayInfo.label, displayInfo.branchName, ws.cwd, ws.id]);
                             items.push(item);
                         });
 
-                        this.currentItems = items.filter(i => i instanceof HerdrWorkspaceTreeItem) as HerdrWorkspaceTreeItem[];
-                        if (items.length === 0) {
-                            const emptyItem = new vscode.TreeItem(l10n.t('(No workspaces found)'), vscode.TreeItemCollapsibleState.None);
-                            emptyItem.iconPath = new vscode.ThemeIcon('info');
-                            items.push(emptyItem);
-                        }
-                        this.lastRenderedItems = items;
-                        this._onDidUpdateItems.fire();
-                        resolve(items);
+                        resolve(this.finalizeItems(items, searchFieldsByItem));
                     }
                 };
 
@@ -476,7 +608,8 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                             return;
                         }
 
-                        const items: vscode.TreeItem[] = [];
+                        const items: HerdrWorkspaceTreeItem[] = [];
+                        const searchFieldsByItem = new WeakMap<HerdrWorkspaceTreeItem, ReadonlyArray<string | undefined | null>>();
                         sortedAgents.forEach(a => {
                             const displayInfo = formatAgentDisplay(a, worktrees);
 
@@ -504,18 +637,23 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                                 title: l10n.t('Attach'),
                                 arguments: [a.id, true, displayInfo.displayLabel, sessionName, a.workspaceId]
                             };
+                            searchFieldsByItem.set(item, [
+                                a.name,
+                                displayInfo.agentName,
+                                a.workspaceLabel,
+                                displayInfo.branchName,
+                                a.status,
+                                a.statusType,
+                                a.blockedKind,
+                                a.unacknowledgedReason,
+                                displayInfo.description,
+                                a.workspaceCwd,
+                                a.id
+                            ]);
                             items.push(item);
                         });
 
-                        this.currentItems = items.filter(i => i instanceof HerdrWorkspaceTreeItem) as HerdrWorkspaceTreeItem[];
-                        if (items.length === 0) {
-                            const emptyItem = new vscode.TreeItem(l10n.t('(No agents running)'), vscode.TreeItemCollapsibleState.None);
-                            emptyItem.iconPath = new vscode.ThemeIcon('info');
-                            items.push(emptyItem);
-                        }
-                        this.lastRenderedItems = items;
-                        this._onDidUpdateItems.fire();
-                        resolve(items);
+                        resolve(this.finalizeItems(items, searchFieldsByItem));
                     }
                 };
 

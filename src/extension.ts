@@ -61,7 +61,7 @@ import {
     captureTerminalOutputWithClipboard,
     isHerdrRunningInTerminal
 } from './gitContext';
-import { HerdrSessionProvider, HerdrWorkspaceProvider } from './sidebarProviders';
+import { HerdrSessionProvider, HerdrWorkspaceProvider, formatFilterQueryPreview } from './sidebarProviders';
 import {
     getSessionName,
     fetchActiveSessions,
@@ -285,6 +285,15 @@ export function activate(context: vscode.ExtensionContext) {
     syncFocusHistoryContext();
     const workspaceProvider = new HerdrWorkspaceProvider('workspaces', socketClient, getActiveSidebarSession, context.extensionUri, (agents) => agentHUD.enrichAgentsWithStateMetadata(agents));
     const agentProvider = new HerdrWorkspaceProvider('agents', socketClient, getActiveSidebarSession, context.extensionUri, (agents) => agentHUD.enrichAgentsWithStateMetadata(agents));
+    const syncFilterContext = () => {
+        void Promise.resolve(
+            vscode.commands.executeCommand('setContext', 'herdr-collie.workspaceFilterActive', workspaceProvider.hasActiveFilter())
+        ).catch(() => {});
+        void Promise.resolve(
+            vscode.commands.executeCommand('setContext', 'herdr-collie.agentFilterActive', agentProvider.hasActiveFilter())
+        ).catch(() => {});
+    };
+    syncFilterContext();
     const workspaceHUD = new WorkspaceHUD(socketClient, getActiveSidebarSession, getWorktreesForCwds);
     const workspaceDragAndDropController = new WorkspaceDragAndDropController(
         () => workspaceProvider.getCurrentItems(),
@@ -419,7 +428,7 @@ export function activate(context: vscode.ExtensionContext) {
             const selected = e.selection[0] as HerdrWorkspaceTreeItem;
             if (!selected) return;
 
-            const allWs = workspaceProvider.getCurrentItems();
+            const allWs = workspaceProvider.getVisibleItems();
             const selectedWsId = selected.workspaceId;
             const matchingWs = allWs.find(ws =>
                 (selectedWsId && (ws.rawId || ws.id) === selectedWsId) ||
@@ -446,7 +455,7 @@ export function activate(context: vscode.ExtensionContext) {
             const selected = e.selection[0] as HerdrWorkspaceTreeItem;
             if (!selected) return;
 
-            const allAgents = agentProvider.getCurrentItems();
+            const allAgents = agentProvider.getVisibleItems();
             const selectedId = selected.rawId || selected.id;
             const matchingAgent = allAgents.find(a =>
                 (a.workspaceId && a.workspaceId === selectedId) ||
@@ -477,26 +486,29 @@ export function activate(context: vscode.ExtensionContext) {
     const syncActiveSelection = async () => {
         if (isSyncingSelection) return;
         const allWs = workspaceProvider.getCurrentItems();
-        if (allWs.length === 0) return;
+        const visibleWs = workspaceProvider.getVisibleItems();
+        const visibleWsIds = new Set(visibleWs.map(w => w.rawId || w.id));
 
-        const currentSelected = workspaceTreeView.selection[0] as HerdrWorkspaceTreeItem | undefined;
-        const { target: targetWs, focusChanged } = resolveWorkspaceAutoSelection(allWs, currentSelected, autoSelectionState);
-        if (focusChanged) {
-            pendingAgentSyncFromFocusChange = true;
-        }
+        if (allWs.length > 0) {
+            const currentSelected = workspaceTreeView.selection[0] as HerdrWorkspaceTreeItem | undefined;
+            const { target: targetWs, focusChanged } = resolveWorkspaceAutoSelection(allWs, currentSelected, autoSelectionState);
+            if (focusChanged) {
+                pendingAgentSyncFromFocusChange = true;
+            }
 
-        if (targetWs) {
-            isSyncingSelection = true;
-            try {
-                await workspaceTreeView.reveal(targetWs, { select: true, focus: false });
-            } catch {
-            } finally {
-                isSyncingSelection = false;
+            if (targetWs && visibleWsIds.has(targetWs.rawId || targetWs.id)) {
+                isSyncingSelection = true;
+                try {
+                    await workspaceTreeView.reveal(targetWs, { select: true, focus: false });
+                } catch {
+                } finally {
+                    isSyncingSelection = false;
+                }
             }
         }
 
         const focusedWs = allWs.find(w => w.isFocused) || allWs[0];
-        const allAgents = agentProvider.getCurrentItems();
+        const allAgents = agentProvider.getVisibleItems();
         if (allAgents.length > 0 && focusedWs) {
             const currentAgentSelected = agentTreeView.selection[0] as HerdrWorkspaceTreeItem | undefined;
             const targetAgent = resolveAgentAutoSelection(
@@ -535,9 +547,12 @@ export function activate(context: vscode.ExtensionContext) {
     );
 
     const updateTreeViewDescriptions = () => {
-        workspaceTreeView.description = undefined;
+        const wsFilter = formatFilterQueryPreview(workspaceProvider.getFilterQuery());
+        workspaceTreeView.description = wsFilter ? l10n.t('Filter: "{0}"', wsFilter) : undefined;
         const sort = agentProvider.getSortOrder();
-        agentTreeView.description = sort === 'priority' ? l10n.t('Priority') : l10n.t('Grouped');
+        const sortLabel = sort === 'priority' ? l10n.t('Priority') : l10n.t('Grouped');
+        const agentFilter = formatFilterQueryPreview(agentProvider.getFilterQuery());
+        agentTreeView.description = agentFilter ? `${sortLabel} • ${l10n.t('Filter: "{0}"', agentFilter)}` : sortLabel;
         const reviewMode = reviewChangesProvider.getViewMode();
         const modeLabel = reviewMode === 'tree' ? l10n.t('Tree') : l10n.t('Flat');
         const reviewTarget = reviewChangesProvider.getReviewTarget();
@@ -703,11 +718,14 @@ export function activate(context: vscode.ExtensionContext) {
             socketClient.connect();
         }
         socketListenerDisposable = setupSocketListeners(socketClient);
+        workspaceProvider.clearFilter({ refresh: false });
+        agentProvider.clearFilter({ refresh: false });
         workspaceProvider.updateSocketClient(socketClient, { refresh: false });
         agentProvider.updateSocketClient(socketClient, { refresh: false });
         agentHUD.updateSocketClient(socketClient, { refresh: false });
         workspaceHUD.updateSocketClient(socketClient, { refresh: false });
         workspaceDragAndDropController.updateSocketClient(socketClient);
+        syncFilterContext();
         updateTreeViewDescriptions();
         syncFocusHistoryContext();
         refreshAllProviders();
@@ -1069,6 +1087,7 @@ export function activate(context: vscode.ExtensionContext) {
         activateWorktreeReviewTarget,
         getAgentItems: () => agentProvider.getCurrentItems(),
         sessionProvider,
+        workspaceProvider,
         agentProvider,
         agentHUD,
         reviewController,
@@ -1078,7 +1097,8 @@ export function activate(context: vscode.ExtensionContext) {
         focusHistory,
         focusHistoryCoordinator,
         agentPeekProvider,
-        syncFocusHistoryContext
+        syncFocusHistoryContext,
+        syncFilterContext
     };
 
     registerSessionCommands(context, commandCtx);
