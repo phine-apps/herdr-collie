@@ -2,8 +2,9 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "type": "npm",
-      "script": "watch",
+      "label": "pnpm: watch",
+      "type": "shell",
+      "command": "pnpm run watch",
       "problemMatcher": "$tsc-watch",
       "isBackground": true,
       "presentation": {
@@ -13,6 +14,13 @@
         "kind": "build",
         "isDefault": true
       }
+    },
+    {
+      "label": "pnpm: verify",
+      "type": "shell",
+      "command": "pnpm run verify",
+      "problemMatcher": "$tsc",
+      "group": "test"
     }
   ]
 }

@@ -55,15 +55,16 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: pnpm run package
 
-      - name: Verify Package Contents
+      - name: Verify Package Contents & Size
         if: matrix.os == 'ubuntu-latest'
         run: |
           pnpm exec vsce ls --no-dependencies > /tmp/vsix-files.txt
           cat /tmp/vsix-files.txt
-          if grep -E '(\.test\.|icon\?|iconのコ|/\.|\btest/|\.env)' /tmp/vsix-files.txt; then
+          if grep -E '(\.test\.|icon\?|iconのコ|/\.|\btest/|\.env|AGENTS\.md)' /tmp/vsix-files.txt; then
             echo "::error::Unwanted files or test suites detected in VSIX package!"
             exit 1
           fi
+          node -e "const fs=require('fs');const f=fs.readdirSync('.').filter(x=>x.endsWith('.vsix')).sort().pop();if(!f)throw new Error('No .vsix found');const sz=fs.statSync(f).size;console.log(f+': '+(sz/1024).toFixed(1)+' KB');if(sz>=512000){console.error('::error::VSIX exceeds 500 KB limit ('+sz+' bytes)');process.exit(1);}"
 
       - name: Upload VSIX Artifact
         if: matrix.os == 'ubuntu-latest'
