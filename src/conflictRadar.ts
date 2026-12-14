@@ -599,7 +599,7 @@ export class WorktreeConflictRadar implements vscode.FileDecorationProvider, vsc
     }
 
     public async showConflictRadarWizard(): Promise<void> {
-        if (!(await ensureWorkspaceTrustedForAction(vscode))) {
+        if (this.isDisposed || !(await ensureWorkspaceTrustedForAction(vscode)) || this.isDisposed) {
             return;
         }
         if (!this.isEnabled()) {
@@ -609,6 +609,9 @@ export class WorktreeConflictRadar implements vscode.FileDecorationProvider, vsc
             return;
         }
         const result = await this.scanNow(true);
+        if (this.isDisposed) {
+            return;
+        }
         if (!result || result.worktreeCount < 2) {
             vscode.window.showInformationMessage(l10n.t('Need at least 2 Git worktrees to scan for parallel edit overlaps.'));
             return;
@@ -726,6 +729,15 @@ export class WorktreeConflictRadar implements vscode.FileDecorationProvider, vsc
         if (!fs.existsSync(leftFile) || !fs.existsSync(rightFile)) {
             vscode.window.showWarningMessage(
                 l10n.t("Cannot diff '{0}' directly because it does not exist on disk in one of the selected worktrees.", cluster.filePath)
+            );
+            return;
+        }
+
+        const leftRootReal = safeRealPath(leftTouch.worktreePath);
+        const rightRootReal = safeRealPath(rightTouch.worktreePath);
+        if (!isSameOrSubPath(safeRealPath(leftFile), leftRootReal) || !isSameOrSubPath(safeRealPath(rightFile), rightRootReal)) {
+            vscode.window.showWarningMessage(
+                l10n.t("Cannot diff '{0}' because the resolved path escapes its worktree directory.", cluster.filePath)
             );
             return;
         }

@@ -307,7 +307,11 @@ export class HerdrSocketClient extends EventEmitter {
                     method: 'events.subscribe',
                     params: { subscriptions: DEFAULT_HERDR_SUBSCRIPTIONS }
                 }) + '\n';
-                sock.write(payload);
+                sock.write(payload, (err) => {
+                    if (err && !this.isDisposed && this.socket === sock) {
+                        this.emit('error', err);
+                    }
+                });
             });
 
             sock.on('data', (data: Buffer) => {
@@ -385,8 +389,13 @@ export class HerdrSocketClient extends EventEmitter {
     private handleData(chunk: string): void {
         this.buffer += chunk;
         if (this.buffer.length > 5 * 1024 * 1024) {
-            // Prevent unbounded buffer accumulation
+            // Prevent unbounded buffer accumulation and resync stream cleanly
             this.buffer = '';
+            const err = new Error('Herdr socket event stream exceeded maximum buffer size');
+            this.emit('error', err);
+            if (this.socket) {
+                this.socket.destroy(err);
+            }
             return;
         }
         const lines = this.buffer.split('\n');

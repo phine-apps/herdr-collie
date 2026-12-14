@@ -5,7 +5,7 @@
 import { expect } from 'chai';
 import * as path from 'path';
 import cp = require('child_process');
-import { execHerdr, runGitCmd, getSessionSocketPath, ensureSessionServerRunning, setPreServerStartHook, isCommandAvailable, isProcessDescendantRunning } from '../../executors';
+import { execHerdr, runGitCmd, getSessionSocketPath, ensureSessionServerRunning, setPreServerStartHook, isCommandAvailable, isProcessDescendantRunning, HERDR_CMD_MAX_BUFFER_BYTES, HERDR_CMD_TIMEOUT_MS } from '../../executors';
 
 describe('executors Unit Tests', () => {
     let originalExecFile: any;
@@ -148,6 +148,19 @@ describe('executors Unit Tests', () => {
                 } finally {
                     (cp as any).spawn = origSpawn;
                 }
+            });
+        });
+
+        it('should apply default timeout and maxBuffer while honoring explicit caller overrides', (done) => {
+            execHerdr(['workspace', 'list'], () => {
+                expect(recordedCalls[0].options.timeout).to.equal(HERDR_CMD_TIMEOUT_MS);
+                expect(recordedCalls[0].options.maxBuffer).to.equal(HERDR_CMD_MAX_BUFFER_BYTES);
+
+                execHerdr(['workspace', 'list'], { timeout: 5000, maxBuffer: 1024 }, () => {
+                    expect(recordedCalls[1].options.timeout).to.equal(5000);
+                    expect(recordedCalls[1].options.maxBuffer).to.equal(1024);
+                    done();
+                });
             });
         });
     });

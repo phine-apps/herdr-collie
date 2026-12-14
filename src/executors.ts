@@ -171,6 +171,9 @@ export function getErrorMessage(err: unknown): string {
     return String(err);
 }
 
+export const HERDR_CMD_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
+export const HERDR_CMD_TIMEOUT_MS = 30_000;
+
 // -----------------------------------------------------------------------------
 // Utility: Run herdr CLI without inheriting nested environment variables
 // -----------------------------------------------------------------------------
@@ -192,13 +195,22 @@ export function execHerdr(
     delete mergedEnv['HERDR_AGENT'];
     delete mergedEnv['HERDR_SESSION'];
 
-    let options: ExecHerdrOptions = { env: mergedEnv };
+    let options: ExecHerdrOptions = {
+        env: mergedEnv,
+        timeout: HERDR_CMD_TIMEOUT_MS,
+        maxBuffer: HERDR_CMD_MAX_BUFFER_BYTES
+    };
     let cb: ExecHerdrCallback | undefined = callback;
 
     if (typeof optionsOrCallback === 'function') {
         cb = optionsOrCallback;
     } else if (optionsOrCallback) {
-        options = { ...optionsOrCallback, env: mergedEnv };
+        options = {
+            timeout: HERDR_CMD_TIMEOUT_MS,
+            maxBuffer: HERDR_CMD_MAX_BUFFER_BYTES,
+            ...optionsOrCallback,
+            env: mergedEnv
+        };
     }
 
     if (cb) {

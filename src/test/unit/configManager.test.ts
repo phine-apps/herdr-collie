@@ -406,5 +406,37 @@ sidebar_collapsed_mode = "compact"
                 fs.rmSync(dir2, { recursive: true, force: true });
             }
         });
+
+        it('rejects unsafe session names in reloadConfigForSessions and writes embedded config atomically with 0600 mode', async () => {
+            const executors = require('../../executors');
+            const originalExecHerdr = executors.execHerdr;
+            const recordedCalls: string[][] = [];
+            executors.execHerdr = (args: string[]) => {
+                recordedCalls.push(args);
+            };
+
+            try {
+                reloadConfigForSessions(['--evil', '../escape', 'bad session', 'safe_1']);
+                expect(recordedCalls).to.deep.equal([
+                    ['server', 'reload-config'],
+                    ['--session', 'safe_1', 'server', 'reload-config']
+                ]);
+
+                const originalConfigFile = path.join(tempConfigDir, 'config.toml');
+                fs.writeFileSync(originalConfigFile, '[ui]\naccent = "cyan"\n', 'utf8');
+                setOriginalConfigPathForTesting(originalConfigFile);
+
+                const embeddedPath = await syncHerdrConfig(mockContext, true);
+                expect(embeddedPath).to.be.a('string');
+                if (process.platform !== 'win32') {
+                    const mode = fs.lstatSync(embeddedPath!).mode & 0o777;
+                    expect(mode).to.equal(0o600);
+                }
+                const leftoverTemps = fs.readdirSync(tempStorageDir).filter(f => f.endsWith('.tmp'));
+                expect(leftoverTemps).to.be.empty;
+            } finally {
+                executors.execHerdr = originalExecHerdr;
+            }
+        });
     });
 });

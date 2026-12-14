@@ -9,7 +9,7 @@ import * as cp from 'child_process';
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import * as l10n from '@vscode/l10n';
-import { runGitCmd, getErrorMessage } from './executors';
+import { runGitCmd, getErrorMessage, GIT_CMD_MAX_BUFFER_BYTES, GIT_CMD_TIMEOUT_MS } from './executors';
 import { formatCodeFence, safeRealPath } from './formatters';
 import { isWorkspaceTrusted } from './workspaceTrust';
 
@@ -18,7 +18,12 @@ function runGitWithEnv(args: string[], cwd: string, extraEnv: Record<string, str
         cp.execFile(
             'git',
             args,
-            { cwd, env: { ...process.env, ...extraEnv }, maxBuffer: 10 * 1024 * 1024 },
+            {
+                cwd,
+                env: { ...process.env, ...extraEnv },
+                maxBuffer: GIT_CMD_MAX_BUFFER_BYTES,
+                timeout: GIT_CMD_TIMEOUT_MS
+            },
             (error: any, stdout: any, stderr: any) => {
                 if (error) {
                     const msg = (stderr && String(stderr).trim()) || (stdout && String(stdout).trim()) || error.message || 'Git command failed';
@@ -685,11 +690,34 @@ export async function getWorktreeChangedFiles(
     return changes;
 }
 
+let privateDiffCacheDir: string | null = null;
+
+function createPrivateTempDir(prefix: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    if (process.platform !== 'win32') {
+        try {
+            fs.chmodSync(dir, 0o700);
+        } catch {}
+    }
+    return dir;
+}
+
 /**
- * Resolves the temporary directory used for caching original HEAD files
+ * Resolves a per-process private temporary directory (mode 0700) used for caching original HEAD files
  */
 export function getDiffCacheDir(): string {
-    return path.join(os.tmpdir(), 'herdr-collie-diff-cache');
+    if (privateDiffCacheDir) {
+        try {
+            const st = fs.lstatSync(privateDiffCacheDir);
+            if (st.isDirectory() && !st.isSymbolicLink()) {
+                return privateDiffCacheDir;
+            }
+        } catch {
+            // Directory was removed externally; recreate a fresh private directory below
+        }
+    }
+    privateDiffCacheDir = createPrivateTempDir('herdr-collie-diff-');
+    return privateDiffCacheDir;
 }
 
 let lastDiffCacheCleanMs = 0;
@@ -705,13 +733,14 @@ export function cleanDiffCache(maxAgeMs = 3600000): void {
             return;
         }
         lastDiffCacheCleanMs = now;
-        const cacheDir = getDiffCacheDir();
-        if (!fs.existsSync(cacheDir)) return;
+        if (!privateDiffCacheDir || !fs.existsSync(privateDiffCacheDir)) return;
+        const cacheDir = privateDiffCacheDir;
         const entries = fs.readdirSync(cacheDir);
         for (const entry of entries) {
             const fullPath = path.join(cacheDir, entry);
             try {
-                const stats = fs.statSync(fullPath);
+                const stats = fs.lstatSync(fullPath);
+                if (stats.isDirectory()) continue;
                 if (maxAgeMs === 0 || now - stats.mtimeMs > maxAgeMs) {
                     fs.unlinkSync(fullPath);
                 }
@@ -733,10 +762,6 @@ export async function prepareOriginalFileForDiff(
     cleanDiffCache(); // Purge stale temp files periodically
 
     const cacheDir = getDiffCacheDir();
-    if (!fs.existsSync(cacheDir)) {
-        fs.mkdirSync(cacheDir, { recursive: true });
-    }
-
     const safeFileName = `${Date.now()}_${++diffTempFileSeq}_${Math.random().toString(36).slice(2, 8)}_${path.basename(filePath)}`;
     const tempFilePath = path.join(cacheDir, safeFileName);
 
@@ -746,10 +771,10 @@ export async function prepareOriginalFileForDiff(
 
     try {
         const headContent = await runGitCmd(['show', `${safeRef}:${posixPath}`], repoRoot);
-        fs.writeFileSync(tempFilePath, headContent, 'utf8');
+        fs.writeFileSync(tempFilePath, headContent, { encoding: 'utf8', mode: 0o600 });
     } catch {
         // If file is newly added or not in baseRef, write empty file
-        fs.writeFileSync(tempFilePath, '', 'utf8');
+        fs.writeFileSync(tempFilePath, '', { encoding: 'utf8', mode: 0o600 });
     }
 
     return tempFilePath;
@@ -761,12 +786,9 @@ export async function prepareOriginalFileForDiff(
 export function prepareEmptyFileForDiff(filePath: string): string {
     cleanDiffCache();
     const cacheDir = getDiffCacheDir();
-    if (!fs.existsSync(cacheDir)) {
-        fs.mkdirSync(cacheDir, { recursive: true });
-    }
     const safeFileName = `${Date.now()}_${++diffTempFileSeq}_${Math.random().toString(36).slice(2, 8)}_deleted_${path.basename(filePath)}`;
     const tempFilePath = path.join(cacheDir, safeFileName);
-    fs.writeFileSync(tempFilePath, '', 'utf8');
+    fs.writeFileSync(tempFilePath, '', { encoding: 'utf8', mode: 0o600 });
     return tempFilePath;
 }
 
@@ -1249,7 +1271,8 @@ export async function createReviewCheckpointWithDetails(
             });
 
         if (untrackedFiles.length > 0) {
-            const tempIndexPath = path.join(os.tmpdir(), `herdr-cp-idx-${timestamp}-${Math.random().toString(36).slice(2)}`);
+            const tempIndexDir = createPrivateTempDir('herdr-cp-idx-');
+            const tempIndexPath = path.join(tempIndexDir, 'index');
             try {
                 const chunkSize = 50;
                 for (let i = 0; i < untrackedFiles.length; i += chunkSize) {
@@ -1273,9 +1296,7 @@ export async function createReviewCheckpointWithDetails(
                 return { checkpoint: null, error: getErrorMessage(untrackedErr) };
             } finally {
                 try {
-                    if (fs.existsSync(tempIndexPath)) {
-                        fs.unlinkSync(tempIndexPath);
-                    }
+                    fs.rmSync(tempIndexDir, { recursive: true, force: true });
                 } catch {}
             }
         }
@@ -1413,15 +1434,14 @@ export async function rollbackReviewCheckpoint(
         }
 
         if (untrackedRef) {
-            const tempIndexPath = path.join(os.tmpdir(), `herdr-restore-idx-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+            const tempIndexDir = createPrivateTempDir('herdr-restore-idx-');
+            const tempIndexPath = path.join(tempIndexDir, 'index');
             try {
                 await runGitWithEnv(['read-tree', untrackedRef], repoRoot, { GIT_INDEX_FILE: tempIndexPath });
                 await runGitWithEnv(['-c', 'core.autocrlf=false', 'checkout-index', '-a', '-f'], repoRoot, { GIT_INDEX_FILE: tempIndexPath });
             } finally {
                 try {
-                    if (fs.existsSync(tempIndexPath)) {
-                        fs.unlinkSync(tempIndexPath);
-                    }
+                    fs.rmSync(tempIndexDir, { recursive: true, force: true });
                 } catch {}
             }
         }

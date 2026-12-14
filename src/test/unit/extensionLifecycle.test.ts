@@ -359,4 +359,47 @@ describe('Extension Lifecycle & Wiring Unit Tests', () => {
             executors.isCommandAvailable = origIsCmdAvail;
         }
     });
+
+    it('aborts in-flight session switch without connecting a new socket when disposed mid-switch', async () => {
+        mockVscode.workspace.isTrusted = true;
+        mockState.configurations.set('herdr-collie.autoStartServer', false);
+        mockState.configurations.set('herdr-collie.sessionName', 'initial-session');
+
+        const executors = require('../../executors');
+        const { HerdrSocketClient } = require('../../socketClient');
+        const origEnsureServer = executors.ensureSessionServerRunning;
+        const origConnect = HerdrSocketClient.prototype.connect;
+        let releaseServer!: (ok: boolean) => void;
+        const connectedSessions: string[] = [];
+
+        executors.ensureSessionServerRunning = () => new Promise<boolean>(resolve => { releaseServer = resolve; });
+        HerdrSocketClient.prototype.connect = function (this: any) {
+            connectedSessions.push(this.sessionName);
+        };
+
+        try {
+            activate(fakeContext);
+            connectedSessions.length = 0;
+
+            mockState.configurations.set('herdr-collie.sessionName', 'switched-after-dispose');
+            const configPromises = [...mockState.configurationChangeListeners].map(listener =>
+                listener({ affectsConfiguration: (s: string) => s === 'herdr-collie.sessionName' })
+            );
+            await new Promise(resolve => setTimeout(resolve, 20));
+
+            for (const sub of fakeContext.subscriptions) {
+                try { sub.dispose?.(); } catch {}
+            }
+            fakeContext.subscriptions = [];
+
+            releaseServer?.(true);
+            await Promise.all(configPromises);
+            await new Promise(resolve => setTimeout(resolve, 20));
+
+            expect(connectedSessions).to.not.include('switched-after-dispose');
+        } finally {
+            executors.ensureSessionServerRunning = origEnsureServer;
+            HerdrSocketClient.prototype.connect = origConnect;
+        }
+    });
 });
