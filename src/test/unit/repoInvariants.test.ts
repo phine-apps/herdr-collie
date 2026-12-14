@@ -106,4 +106,60 @@ describe('Repository Invariants (Manifest, Command Wiring & License Headers)', (
         }
         expect(duplicates, `Duplicate command IDs in package.json: ${duplicates.join(', ')}`).to.be.empty;
     });
+
+    it('should not invoke unsafe child_process exec() or execSync() in src/', () => {
+        const sourceFiles = collectTsFiles(srcDir, { excludeTest: true });
+        const violations: string[] = [];
+
+        const namedImportRe = /import\s*\{[^}]*\bexec(?:Sync)?\b[^}]*\}\s*from\s*['"](?:node:)?child_process['"]/;
+        const memberCallRe = /\b(?:cp|child_process)\.(?:exec|execSync)\s*\(/;
+
+        for (const filePath of sourceFiles) {
+            const content = fs.readFileSync(filePath, 'utf8');
+            if (namedImportRe.test(content) || memberCallRe.test(content)) {
+                violations.push(path.relative(projectRoot, filePath));
+            }
+        }
+
+        expect(
+            violations,
+            `Use execFile/execHerdr/runGitCmd instead of child_process.exec/execSync: ${violations.join(', ')}`
+        ).to.be.empty;
+    });
+
+    it('should import ../helpers/mockVscode before vscode in headless test files', () => {
+        const testFiles = collectTsFiles(path.join(srcDir, 'test')).filter(f => f.endsWith('.test.ts'));
+        const violations: string[] = [];
+        const vscodeImportRe = /(?:from\s+['"]vscode['"]|require\(\s*['"]vscode['"]\s*\))/;
+        const mockImportRe = /import\s+['"]\.\.\/helpers\/mockVscode['"]/;
+
+        for (const filePath of testFiles) {
+            const content = fs.readFileSync(filePath, 'utf8');
+            const vscodeMatch = vscodeImportRe.exec(content);
+            if (!vscodeMatch) {
+                continue;
+            }
+            const mockMatch = mockImportRe.exec(content);
+            if (!mockMatch || mockMatch.index > vscodeMatch.index) {
+                violations.push(path.relative(projectRoot, filePath));
+            }
+        }
+
+        expect(
+            violations,
+            `Test files importing vscode must import '../helpers/mockVscode' first: ${violations.join(', ')}`
+        ).to.be.empty;
+    });
+
+    it('should exclude AGENTS.md and .agent/ in .vscodeignore', () => {
+        const vscodeignore = fs.readFileSync(path.join(projectRoot, '.vscodeignore'), 'utf8');
+        const lines = new Set(vscodeignore.split(/\r?\n/).map(line => line.trim()));
+        const requiredEntries = ['.agent/', 'AGENTS.md'];
+        const missing = requiredEntries.filter(entry => !lines.has(entry));
+
+        expect(
+            missing,
+            `Missing entries in .vscodeignore: ${missing.join(', ')}`
+        ).to.be.empty;
+    });
 });

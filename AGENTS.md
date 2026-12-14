@@ -23,17 +23,20 @@ Always use `pnpm` (version 10) for package management:
 pnpm install
 
 # Build & Compilation
+pnpm run typecheck         # Fast TypeScript check without emitting files (`tsc --noEmit -p ./`)
 pnpm run compile           # TypeScript compile check (`tsc -p ./`)
 pnpm run build             # Production bundle via esbuild into dist/extension.js
 pnpm run watch             # TypeScript watch mode for development
 
-# Testing
+# Testing & Unified Verification
+pnpm run verify            # Standard agent verification gate (`typecheck` + all tests)
 pnpm test                  # Runs all tests (Unit + Integration)
 pnpm run test:unit         # Unit tests only (`mocha -r ts-node/register 'src/test/unit/**/*.test.ts'`)
 pnpm run test:integration  # Integration tests only (`mocha -r ts-node/register 'src/test/integration/**/*.test.ts'`)
 
 # Packaging & Verification
 pnpm run package           # Packages extension into .vsix bundle via @vscode/vsce
+pnpm run verify:package    # Packages .vsix and asserts total size stays under 500 KB
 ```
 
 ---
@@ -148,9 +151,15 @@ src/
 
 ---
 
-## 5. Verification Checklist for Agents
+## 5. Design Docs & Reusable Skills
+
+- **Architecture & Living Docs**: Read `docs/architecture.md` and `AGENTS.md` as the single source of truth for system-level flows and invariants.
+- **Reusable Agent Skills**: Consult `.agent/skills/` (`bug-hunt-checklist`, `headless-vscode-testing`, `vscode-manifest-workflow`) for repeatable checklists.
+
+---
+
+## 6. Verification Checklist for Agents
 
 Before completing any task:
-1. Run `pnpm run compile` to verify zero TypeScript errors.
-2. Run `pnpm test` (`pnpm run test:unit` & `pnpm run test:integration`) and verify all tests pass—including `l10n.test.ts`, `keybindings.test.ts`, `workspaceTrust.test.ts`, and `repoInvariants.test.ts`.
-3. Run `pnpm run package` when manifest, bundling, or `.vscodeignore` files changed to ensure the VSIX builds cleanly under 500 KB.
+1. Run `pnpm run verify` (`typecheck` + `test:unit` + `test:integration`) and verify all tests pass—including `l10n.test.ts`, `keybindings.test.ts`, `workspaceTrust.test.ts`, and `repoInvariants.test.ts`.
+2. Run `pnpm run verify:package` when manifest, bundling, or `.vscodeignore` files changed to ensure the VSIX builds cleanly under 500 KB.

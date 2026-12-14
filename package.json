@@ -1157,12 +1157,15 @@
     "vscode:prepublish": "pnpm run build",
     "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify",
     "compile": "tsc -p ./",
+    "typecheck": "tsc --noEmit -p ./",
     "watch": "tsc -watch -p ./",
     "package": "vsce package --no-dependencies",
     "publish:vsce": "vsce publish --no-dependencies",
     "test:unit": "mocha -r ts-node/register \"src/test/unit/**/*.test.ts\"",
     "test:integration": "mocha -r ts-node/register \"src/test/integration/**/*.test.ts\"",
-    "test": "pnpm run test:unit && pnpm run test:integration"
+    "test": "pnpm run test:unit && pnpm run test:integration",
+    "verify": "pnpm run typecheck && pnpm test",
+    "verify:package": "pnpm run package && node -e \"const fs=require('fs');const f=fs.readdirSync('.').filter(x=>x.endsWith('.vsix')).sort().pop();if(!f)throw new Error('No .vsix file found');const sz=fs.statSync(f).size;console.log(f+': '+(sz/1024).toFixed(1)+' KB');if(sz>=512000)throw new Error('VSIX exceeds 500 KB limit: '+sz);\""
   },
   "devDependencies": {
     "@types/chai": "^5.2.3",
