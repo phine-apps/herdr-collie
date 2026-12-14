@@ -43,6 +43,7 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
     });
 
     afterEach(() => {
+        resetMockState();
         if (originalRegisterCommand !== undefined) {
             (mockVscode.commands as any).registerCommand = originalRegisterCommand;
         } else {

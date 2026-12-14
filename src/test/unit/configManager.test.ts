@@ -2,11 +2,13 @@
  * Copyright (c) 2026 Herdr Collie Authors
  * Licensed under the MIT License.
  */
+import '../helpers/mockVscode'; // Must be first to install global mock
 import { expect } from 'chai';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import * as toml from 'smol-toml';
+import { resetMockState } from '../helpers/mockVscode';
 import {
     generateEmbeddedConfigContent,
     getOriginalConfigPath,
@@ -85,6 +87,7 @@ sidebar_collapsed_mode = "compact"
         let clearCalls: number;
 
         beforeEach(() => {
+            resetMockState();
             tempStorageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-storage-test-'));
             tempConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-config-test-'));
             envVars = new Map();
@@ -112,6 +115,7 @@ sidebar_collapsed_mode = "compact"
         });
 
         afterEach(() => {
+            resetMockState();
             setOriginalConfigPathForTesting(null);
             try {
                 fs.rmSync(tempStorageDir, { recursive: true, force: true });
