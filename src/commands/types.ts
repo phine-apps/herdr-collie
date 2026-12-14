@@ -41,6 +41,7 @@ export interface CommandContext {
     activateWorktreeReviewTarget(repoRoot: string, worktreePath: string, branchName?: string, labelHint?: string): Promise<void>;
     getAgentItems(): HerdrWorkspaceTreeItem[];
     sessionProvider: HerdrSessionProvider;
+    workspaceProvider?: HerdrWorkspaceProvider;
     agentProvider: HerdrWorkspaceProvider;
     agentHUD: AgentHUD;
     reviewController: HerdrReviewController;
@@ -51,4 +52,5 @@ export interface CommandContext {
     focusHistoryCoordinator?: FocusHistoryCoordinator;
     agentPeekProvider?: AgentPeekProvider;
     syncFocusHistoryContext?: () => void;
+    syncFilterContext?: () => void;
 }

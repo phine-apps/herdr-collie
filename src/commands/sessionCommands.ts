@@ -687,6 +687,187 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         vscode.window.setStatusBarMessage(l10n.t('Agent Sort: {0}', orderLabel), 3000);
     });
 
+    type FilterableProvider = {
+        getFilterQuery(): string;
+        setFilterQuery(query: string): void;
+        clearFilter(): void;
+    };
+
+    const filterSessionStates = new WeakMap<FilterableProvider, {
+        revision: number;
+        activeInputBox?: vscode.InputBox;
+        suppressRevert: boolean;
+    }>();
+
+    const getFilterSessionState = (provider: FilterableProvider) => {
+        let state = filterSessionStates.get(provider);
+        if (!state) {
+            state = { revision: 0, suppressRevert: false };
+            filterSessionStates.set(provider, state);
+        }
+        return state;
+    };
+
+    const syncFilterUi = (): void => {
+        if (ctx.syncFilterContext) {
+            ctx.syncFilterContext();
+        } else {
+            void Promise.resolve(
+                vscode.commands.executeCommand('setContext', 'herdr-collie.workspaceFilterActive', Boolean(ctx.workspaceProvider?.hasActiveFilter()))
+            ).catch(() => {});
+            void Promise.resolve(
+                vscode.commands.executeCommand('setContext', 'herdr-collie.agentFilterActive', Boolean(ctx.agentProvider?.hasActiveFilter()))
+            ).catch(() => {});
+        }
+        ctx.updateTreeViewDescriptions();
+    };
+
+    const clearProviderFilter = (provider: FilterableProvider | undefined): void => {
+        if (!provider) return;
+        const state = getFilterSessionState(provider);
+        state.revision++;
+        state.suppressRevert = true;
+        if (state.activeInputBox) {
+            const box = state.activeInputBox;
+            state.activeInputBox = undefined;
+            box.hide();
+        }
+        provider.clearFilter();
+        syncFilterUi();
+    };
+
+    const applyProviderFilter = async (
+        provider: FilterableProvider | undefined,
+        options: { title: string; prompt: string; placeholder: string },
+        queryArg?: unknown
+    ): Promise<void> => {
+        if (!provider) return;
+        if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
+
+        const state = getFilterSessionState(provider);
+
+        if (typeof queryArg === 'string') {
+            state.revision++;
+            state.suppressRevert = true;
+            if (state.activeInputBox) {
+                const box = state.activeInputBox;
+                state.activeInputBox = undefined;
+                box.hide();
+            }
+            provider.setFilterQuery(queryArg);
+            syncFilterUi();
+            return;
+        }
+
+        if (state.activeInputBox) {
+            state.suppressRevert = true;
+            const previousBox = state.activeInputBox;
+            state.activeInputBox = undefined;
+            previousBox.hide();
+        }
+
+        const previousQuery = provider.getFilterQuery();
+
+        if (typeof vscode.window.createInputBox === 'function') {
+            const sessionRevision = ++state.revision;
+            state.suppressRevert = false;
+            await new Promise<void>((resolve) => {
+                const inputBox = vscode.window.createInputBox();
+                state.activeInputBox = inputBox;
+                inputBox.title = options.title;
+                inputBox.prompt = options.prompt;
+                inputBox.placeholder = options.placeholder;
+                inputBox.value = previousQuery;
+                inputBox.ignoreFocusOut = true;
+
+                let accepted = false;
+                let resolved = false;
+                const finish = () => {
+                    if (resolved) return;
+                    resolved = true;
+                    resolve();
+                };
+
+                const changeSub = inputBox.onDidChangeValue((value) => {
+                    if (state.revision !== sessionRevision) return;
+                    provider.setFilterQuery(value);
+                    syncFilterUi();
+                });
+
+                const acceptSub = inputBox.onDidAccept(() => {
+                    accepted = true;
+                    if (state.revision === sessionRevision) {
+                        provider.setFilterQuery(inputBox.value);
+                        syncFilterUi();
+                    }
+                    inputBox.hide();
+                });
+
+                const hideSub = inputBox.onDidHide(() => {
+                    if (state.activeInputBox === inputBox) {
+                        state.activeInputBox = undefined;
+                    }
+                    if (!accepted && !state.suppressRevert && state.revision === sessionRevision) {
+                        provider.setFilterQuery(previousQuery);
+                        syncFilterUi();
+                    }
+                    changeSub.dispose();
+                    acceptSub.dispose();
+                    hideSub.dispose();
+                    inputBox.dispose();
+                    finish();
+                });
+
+                inputBox.show();
+            });
+            return;
+        }
+
+        const sessionRevision = ++state.revision;
+        const input = await vscode.window.showInputBox({
+            title: options.title,
+            prompt: options.prompt,
+            placeHolder: options.placeholder,
+            value: previousQuery,
+            ignoreFocusOut: true
+        });
+        if (input === undefined || state.revision !== sessionRevision) return;
+        provider.setFilterQuery(input);
+        syncFilterUi();
+    };
+
+    const filterWorkspacesDisposable = vscode.commands.registerCommand('herdr-collie.filterWorkspaces', async (queryArg?: string) => {
+        await applyProviderFilter(
+            ctx.workspaceProvider,
+            {
+                title: l10n.t('Filter Workspaces'),
+                prompt: l10n.t('Filter workspaces by name, branch, or path (leave empty to clear)'),
+                placeholder: l10n.t('e.g. backend, feat/auth')
+            },
+            queryArg
+        );
+    });
+
+    const clearWorkspaceFilterDisposable = vscode.commands.registerCommand('herdr-collie.clearWorkspaceFilter', () => {
+        clearProviderFilter(ctx.workspaceProvider);
+    });
+
+    const filterAgentsDisposable = vscode.commands.registerCommand('herdr-collie.filterAgents', async (queryArg?: string) => {
+        await applyProviderFilter(
+            ctx.agentProvider,
+            {
+                title: l10n.t('Filter Agents'),
+                prompt: l10n.t('Filter agents by name, workspace, branch, or status (leave empty to clear)'),
+                placeholder: l10n.t('e.g. claude, backend, blocked')
+            },
+            queryArg
+        );
+    });
+
+    const clearAgentFilterDisposable = vscode.commands.registerCommand('herdr-collie.clearAgentFilter', () => {
+        clearProviderFilter(ctx.agentProvider);
+    });
+
     // Internal command invoked only from TreeItem.command; intentionally omitted from package.json contributes.commands.
     const switchSessionDirectDisposable = vscode.commands.registerCommand('herdr-collie.switchSessionDirect', async (targetSession: string) => {
         if (!(await ensureWorkspaceTrustedForAction(vscode))) return;
@@ -1395,6 +1576,10 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         selectAgentDisposable,
         selectWorkspaceDisposable,
         toggleAgentSortDisposable,
+        filterWorkspacesDisposable,
+        clearWorkspaceFilterDisposable,
+        filterAgentsDisposable,
+        clearAgentFilterDisposable,
         switchSessionDirectDisposable,
         createSessionDisposable,
         refreshSessionsDisposable,

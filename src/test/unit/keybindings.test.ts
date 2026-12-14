@@ -199,4 +199,39 @@ describe('Keybindings & Command Configuration in package.json', () => {
             expect(matches[0].when, `${cmd} must be scoped to resourceScheme == herdr-peek`).to.equal('resourceScheme == herdr-peek');
         }
     });
+
+    it('should register workspace and agent filter/clear commands with view/title and commandPalette menus', () => {
+        const commandMap = new Map<string, any>(
+            (pkg.contributes.commands || []).map((c: any) => [c.command, c])
+        );
+        const expectedCommands = [
+            { command: 'herdr-collie.filterWorkspaces', icon: '$(filter)' },
+            { command: 'herdr-collie.clearWorkspaceFilter', icon: '$(clear-all)' },
+            { command: 'herdr-collie.filterAgents', icon: '$(filter)' },
+            { command: 'herdr-collie.clearAgentFilter', icon: '$(clear-all)' }
+        ];
+        for (const expected of expectedCommands) {
+            const decl = commandMap.get(expected.command);
+            expect(decl, `Missing command ${expected.command}`).to.exist;
+            expect(decl.icon).to.equal(expected.icon);
+            expect(decl.title).to.match(/^%command\./);
+        }
+
+        const viewTitle = pkg.contributes.menus['view/title'] || [];
+        const wsFilter = viewTitle.find((m: any) => m.command === 'herdr-collie.filterWorkspaces');
+        const wsClear = viewTitle.find((m: any) => m.command === 'herdr-collie.clearWorkspaceFilter');
+        const agFilter = viewTitle.find((m: any) => m.command === 'herdr-collie.filterAgents');
+        const agClear = viewTitle.find((m: any) => m.command === 'herdr-collie.clearAgentFilter');
+
+        expect(wsFilter?.when).to.equal('view == herdr-collie.workspaces');
+        expect(wsClear?.when).to.equal('view == herdr-collie.workspaces && herdr-collie.workspaceFilterActive');
+        expect(agFilter?.when).to.equal('view == herdr-collie.agents');
+        expect(agClear?.when).to.equal('view == herdr-collie.agents && herdr-collie.agentFilterActive');
+
+        const palette = pkg.contributes.menus.commandPalette || [];
+        expect(palette.find((m: any) => m.command === 'herdr-collie.filterWorkspaces')).to.exist;
+        expect(palette.find((m: any) => m.command === 'herdr-collie.clearWorkspaceFilter')?.when).to.equal('herdr-collie.workspaceFilterActive');
+        expect(palette.find((m: any) => m.command === 'herdr-collie.filterAgents')).to.exist;
+        expect(palette.find((m: any) => m.command === 'herdr-collie.clearAgentFilter')?.when).to.equal('herdr-collie.agentFilterActive');
+    });
 });

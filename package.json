@@ -183,6 +183,26 @@
         "icon": "$(list-ordered)"
       },
       {
+        "command": "herdr-collie.filterWorkspaces",
+        "title": "%command.filterWorkspaces%",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "herdr-collie.clearWorkspaceFilter",
+        "title": "%command.clearWorkspaceFilter%",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "herdr-collie.filterAgents",
+        "title": "%command.filterAgents%",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "herdr-collie.clearAgentFilter",
+        "title": "%command.clearAgentFilter%",
+        "icon": "$(clear-all)"
+      },
+      {
         "command": "herdr-collie.addReviewComment",
         "title": "%command.addReviewComment%",
         "icon": "$(comment)"
@@ -378,6 +398,20 @@
         },
         {
           "command": "herdr-collie.toggleAgentSort"
+        },
+        {
+          "command": "herdr-collie.filterWorkspaces"
+        },
+        {
+          "command": "herdr-collie.clearWorkspaceFilter",
+          "when": "herdr-collie.workspaceFilterActive"
+        },
+        {
+          "command": "herdr-collie.filterAgents"
+        },
+        {
+          "command": "herdr-collie.clearAgentFilter",
+          "when": "herdr-collie.agentFilterActive"
         },
         {
           "command": "herdr-collie.createTab",
@@ -672,6 +706,16 @@
           "group": "navigation@2"
         },
         {
+          "command": "herdr-collie.filterWorkspaces",
+          "when": "view == herdr-collie.workspaces",
+          "group": "navigation@3"
+        },
+        {
+          "command": "herdr-collie.clearWorkspaceFilter",
+          "when": "view == herdr-collie.workspaces && herdr-collie.workspaceFilterActive",
+          "group": "navigation@4"
+        },
+        {
           "command": "herdr-collie.launchSwarmPlaybook",
           "when": "view == herdr-collie.workspaces && gitOpenRepositoryCount > 0",
           "group": "1_actions@0"
@@ -705,6 +749,16 @@
           "command": "herdr-collie.focusHistoryForward",
           "when": "view == herdr-collie.agents && herdr-collie.canFocusForward",
           "group": "navigation@5"
+        },
+        {
+          "command": "herdr-collie.filterAgents",
+          "when": "view == herdr-collie.agents",
+          "group": "navigation@6"
+        },
+        {
+          "command": "herdr-collie.clearAgentFilter",
+          "when": "view == herdr-collie.agents && herdr-collie.agentFilterActive",
+          "group": "navigation@7"
         },
         {
           "command": "herdr-collie.showFocusHistory",
