@@ -512,12 +512,104 @@ describe('swarmPlaybooks Unit Tests', () => {
             });
             expect(duoRes.launched).to.be.empty;
             expect(duoRes.failures).to.have.lengthOf(1);
+            expect(duoRes.primaryWorkspaceId).to.be.undefined;
             expect(rollbacks).to.deep.equal([{
                 repoRoot: '/repos/demo',
                 wtPath: duoPlan.worktreePath,
                 branch: 'feat/duo-nopane',
                 deleteBranch: true
             }]);
+        });
+
+        it('closes leaked Herdr workspaces when createHerdrWorkspace returns an empty rootPaneId (both custom dep and default CLI fallback)', async () => {
+            const closedWorkspaces: Array<{ session: string; wsId: string }> = [];
+            const candidates = buildBestOfNPlan({
+                repoRoot: '/repos/demo',
+                baseBranch: 'main',
+                branchPrefix: 'swarm/close-leak',
+                existingBranches: [],
+                locationPref: 'sibling',
+                agents: [{ cmd: 'claude', agentKind: 'claude' }],
+                taskPrompt: 'Close leak test'
+            });
+
+            await executeBestOfNPlaybook({
+                sessionName: 'vscode',
+                repoRoot: '/repos/demo',
+                baseBranch: 'main',
+                locationPref: 'sibling',
+                candidates,
+                deps: {
+                    createWorktreeFn: async () => {},
+                    createHerdrWorkspaceFn: async () => ({ workspaceId: 'w-leak-1', rootPaneId: '' }),
+                    closeHerdrWorkspaceFn: async (session, wsId) => {
+                        closedWorkspaces.push({ session, wsId });
+                    },
+                    rollbackWorktreeFn: async () => {}
+                }
+            });
+
+            const duoPlan = buildImplementReviewPlan({
+                topology: 'new-worktree',
+                repoRoot: '/repos/demo',
+                branchName: 'feat/duo-close-leak',
+                baseBranch: 'main',
+                locationPref: 'sibling',
+                implementer: { cmd: 'claude', agentKind: 'claude' },
+                reviewer: { cmd: 'codex', agentKind: 'codex' },
+                taskPrompt: 'Close duo leak test'
+            });
+
+            const duoRes = await executeImplementReviewPlaybook({
+                sessionName: 'vscode',
+                repoRoot: '/repos/demo',
+                locationPref: 'sibling',
+                plan: duoPlan,
+                deps: {
+                    createWorktreeFn: async () => {},
+                    createHerdrWorkspaceFn: async () => ({ workspaceId: 'w-leak-2', rootPaneId: '' }),
+                    closeHerdrWorkspaceFn: async (session, wsId) => {
+                        closedWorkspaces.push({ session, wsId });
+                    },
+                    rollbackWorktreeFn: async () => {}
+                }
+            });
+
+            expect(closedWorkspaces).to.deep.equal([
+                { session: 'vscode', wsId: 'w-leak-1' },
+                { session: 'vscode', wsId: 'w-leak-2' }
+            ]);
+            expect(duoRes.primaryWorkspaceId).to.be.undefined;
+
+            // Default CLI fallback (no closeHerdrWorkspaceFn override) invokes `herdr --session vscode workspace close w-cli-leak`
+            const execCalls: Array<{ args: string[]; opts: any }> = [];
+            (cp as any).execFile = (file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const opts = typeof optionsOrCb === 'object' ? optionsOrCb : {};
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                if (file === 'herdr') {
+                    execCalls.push({ args, opts });
+                }
+                callback?.(null, '', '');
+                return {} as any;
+            };
+
+            await executeBestOfNPlaybook({
+                sessionName: 'vscode',
+                repoRoot: '/repos/demo',
+                baseBranch: 'main',
+                locationPref: 'sibling',
+                candidates,
+                deps: {
+                    createWorktreeFn: async () => {},
+                    createHerdrWorkspaceFn: async () => ({ workspaceId: 'w-cli-leak', rootPaneId: '' }),
+                    rollbackWorktreeFn: async () => {}
+                }
+            });
+
+            const closeCalls = execCalls.filter(c => c.args.includes('workspace') && c.args.includes('close'));
+            expect(closeCalls).to.have.lengthOf(1);
+            expect(closeCalls[0].args).to.deep.equal(['--session', 'vscode', 'workspace', 'close', 'w-cli-leak']);
+            expect(closeCalls[0].opts?.skipAutoStart).to.be.true;
         });
     });
 

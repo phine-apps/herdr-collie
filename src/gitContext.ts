@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isProcessDescendantRunning, runGitCmd } from './executors';
+import { isRelativePathWithinRoot } from './formatters';
 import { GitWorktreeInfo } from './parsers';
 import { getRepoRoot, listGitWorktrees, resolveMainRepoRootFromPath } from './worktreeManager';
 
@@ -139,14 +140,14 @@ export function computeGitRelativePath(repoRoot: string, filePath: string): stri
     if (rel === '') {
         return '';
     }
-    if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
+    if (isRelativePathWithinRoot(rel)) {
         return rel;
     }
     const realRel = path.relative(tryRealpath(repoRoot), tryRealpath(filePath)).replace(/\\/g, '/');
     if (realRel === '') {
         return '';
     }
-    if (!realRel.startsWith('..') && !path.isAbsolute(realRel)) {
+    if (isRelativePathWithinRoot(realRel)) {
         return realRel;
     }
     return filePath;

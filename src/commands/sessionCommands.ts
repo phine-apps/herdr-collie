@@ -1012,12 +1012,16 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
             createArgs.push('--label', trimmedLabel);
         }
 
-        execHerdr(createArgs, (error) => {
-            if (error) {
-                vscode.window.showErrorMessage(l10n.t('Failed to create workspace: {0}', error.message));
-                return;
-            }
-            ctx.refreshAllProviders();
+        await new Promise<void>((resolve) => {
+            execHerdr(createArgs, (error) => {
+                if (error) {
+                    vscode.window.showErrorMessage(l10n.t('Failed to create workspace: {0}', error.message));
+                    resolve();
+                    return;
+                }
+                ctx.refreshAllProviders();
+                resolve();
+            });
         });
     });
 
@@ -1039,12 +1043,16 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         const trimmedLabel = newLabel?.trim();
         if (!trimmedLabel || trimmedLabel.startsWith('-')) return;
 
-        execHerdr(['--session', sessionName, 'workspace', 'rename', targetId, trimmedLabel], (error) => {
-            if (error) {
-                vscode.window.showErrorMessage(l10n.t('Failed to rename workspace: {0}', error.message));
-                return;
-            }
-            ctx.refreshAllProviders();
+        await new Promise<void>((resolve) => {
+            execHerdr(['--session', sessionName, 'workspace', 'rename', targetId, trimmedLabel], (error) => {
+                if (error) {
+                    vscode.window.showErrorMessage(l10n.t('Failed to rename workspace: {0}', error.message));
+                    resolve();
+                    return;
+                }
+                ctx.refreshAllProviders();
+                resolve();
+            });
         });
     });
 
@@ -1063,12 +1071,16 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
 
         if (confirm !== closeBtn) return;
 
-        execHerdr(['--session', sessionName, 'workspace', 'close', targetId], { skipAutoStart: true }, (error) => {
-            if (error) {
-                vscode.window.showErrorMessage(l10n.t('Failed to close workspace: {0}', error.message));
-                return;
-            }
-            ctx.refreshAllProviders();
+        await new Promise<void>((resolve) => {
+            execHerdr(['--session', sessionName, 'workspace', 'close', targetId], { skipAutoStart: true }, (error) => {
+                if (error) {
+                    vscode.window.showErrorMessage(l10n.t('Failed to close workspace: {0}', error.message));
+                    resolve();
+                    return;
+                }
+                ctx.refreshAllProviders();
+                resolve();
+            });
         });
     });
 
@@ -1156,13 +1168,17 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         if (workspaceId) {
             args.push('--workspace', workspaceId);
         }
-        execHerdr(args, (err) => {
-            if (err) {
-                vscode.window.showErrorMessage(l10n.t('Failed to create tab: {0}', err.message));
-                return;
-            }
-            ctx.refreshAllProviders();
-            vscode.window.showInformationMessage(l10n.t('Tab created successfully.'));
+        await new Promise<void>((resolve) => {
+            execHerdr(args, (err) => {
+                if (err) {
+                    vscode.window.showErrorMessage(l10n.t('Failed to create tab: {0}', err.message));
+                    resolve();
+                    return;
+                }
+                ctx.refreshAllProviders();
+                vscode.window.showInformationMessage(l10n.t('Tab created successfully.'));
+                resolve();
+            });
         });
     });
 
@@ -1178,12 +1194,16 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         );
         if (confirm !== closeBtn) return;
 
-        execHerdr(['--session', sessionName, 'tab', 'close', item.tabId], { skipAutoStart: true }, (err) => {
-            if (err) {
-                vscode.window.showErrorMessage(l10n.t('Failed to close tab: {0}', err.message));
-                return;
-            }
-            ctx.refreshAllProviders();
+        await new Promise<void>((resolve) => {
+            execHerdr(['--session', sessionName, 'tab', 'close', item.tabId], { skipAutoStart: true }, (err) => {
+                if (err) {
+                    vscode.window.showErrorMessage(l10n.t('Failed to close tab: {0}', err.message));
+                    resolve();
+                    return;
+                }
+                ctx.refreshAllProviders();
+                resolve();
+            });
         });
     });
 

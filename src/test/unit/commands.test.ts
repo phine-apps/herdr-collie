@@ -2020,4 +2020,136 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
             agProvider.dispose();
         }
     });
+
+    it('herdr-collie.selectReviewTarget uses longest-prefix agent matching for nested worktrees and marks active target across symlink aliases', async () => {
+        const mainRepoDir = await createTempGitRepo('main');
+        const wtParent = path.join(mainRepoDir, '.worktrees', 'feat-parent');
+        const wtNested = path.join(wtParent, 'nested-wt');
+        await createWorktree(mainRepoDir, 'feat/parent', wtParent, 'main');
+        await createWorktree(mainRepoDir, 'feat/nested-review', wtNested, 'main');
+        const nestedAppDir = path.join(wtNested, 'packages', 'app');
+        fs.mkdirSync(nestedAppDir, { recursive: true });
+
+        const symlinkWt = path.join(path.dirname(mainRepoDir), `sym-review-${path.basename(mainRepoDir)}`);
+        fs.symlinkSync(wtNested, symlinkWt, process.platform === 'win32' ? 'junction' : undefined);
+        tempDirs.push(symlinkWt);
+
+        let quickPickItems: any[] = [];
+        const origShowQuickPick = mockVscode.window.showQuickPick;
+        (mockVscode.window as any).showQuickPick = async (items: any[]) => {
+            quickPickItems = items;
+            return undefined; // Inspect rendered QuickPick items without mutating
+        };
+
+        try {
+            const fakeContext = { subscriptions: [] } as any;
+            registerReviewCommands(fakeContext, createMockCommandContext({
+                resolveMainRepoRoot: async () => mainRepoDir,
+                getAgentItems: () => [{
+                    id: 'w-nested:p1',
+                    rawId: 'w-nested:p1',
+                    label: 'nested-claude',
+                    cwd: nestedAppDir
+                } as any],
+                reviewChangesProvider: {
+                    getReviewTarget: () => ({
+                        kind: 'worktree',
+                        repoRoot: mainRepoDir,
+                        worktreePath: symlinkWt,
+                        branchName: 'feat/nested-review',
+                        label: 'feat/nested-review'
+                    }),
+                    setReviewTarget: () => {}
+                } as any
+            }));
+
+            await registeredHandlers.get('herdr-collie.selectReviewTarget')!();
+
+            const parentItem = quickPickItems.find(i => i.targetKind === 'worktree' && i.branchName === 'feat/parent');
+            const nestedItem = quickPickItems.find(i => i.targetKind === 'worktree' && i.branchName === 'feat/nested-review');
+
+            expect(parentItem).to.exist;
+            expect(nestedItem).to.exist;
+            expect(parentItem.detail ?? '').to.not.include('nested-claude');
+            expect(nestedItem.detail).to.include('nested-claude');
+            expect(nestedItem.description).to.include('(active)');
+        } finally {
+            (mockVscode.window as any).showQuickPick = origShowQuickPick;
+        }
+    });
+
+    it('awaits execHerdr completion before resolving session commands and non-worktree removeWorktree', async () => {
+        const nonWorktreeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-await-nonwt-'));
+        tempDirs.push(nonWorktreeDir);
+        const mainRepoDir = await createTempGitRepo('main');
+
+        const events: string[] = [];
+        const realExecFile = cp.execFile;
+        (cp as any).execFile = (file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+            if (file === 'herdr') {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                setTimeout(() => {
+                    events.push(`herdr:${args.slice(2, 4).join(':')}`);
+                    callback?.(null, '', '');
+                }, 25);
+                return {} as any;
+            }
+            return (realExecFile as any)(file, args, optionsOrCb, cb);
+        };
+
+        let refreshCount = 0;
+        const fakeContext = { subscriptions: [] } as any;
+        const cmdCtx = createMockCommandContext({
+            resolveMainRepoRoot: async () => mainRepoDir,
+            refreshAllProviders: () => { refreshCount++; }
+        });
+        registerSessionCommands(fakeContext, cmdCtx);
+        registerWorktreeCommands(fakeContext, cmdCtx);
+
+        // 1. createWorkspace
+        events.length = 0;
+        mockState.inputBoxResponse = 'New WS';
+        await registeredHandlers.get('herdr-collie.createWorkspace')!();
+        events.push('resolved');
+        expect(events).to.deep.equal(['herdr:workspace:create', 'resolved']);
+
+        // 2. renameWorkspace
+        events.length = 0;
+        mockState.inputBoxResponse = 'Renamed WS';
+        await registeredHandlers.get('herdr-collie.renameWorkspace')!({ rawId: 'ws-1', label: 'Old' });
+        events.push('resolved');
+        expect(events).to.deep.equal(['herdr:workspace:rename', 'resolved']);
+
+        // 3. closeWorkspace
+        events.length = 0;
+        mockState.warningMessageResponse = 'Close Workspace';
+        await registeredHandlers.get('herdr-collie.closeWorkspace')!({ rawId: 'ws-1', label: 'WS 1' });
+        events.push('resolved');
+        expect(events).to.deep.equal(['herdr:workspace:close', 'resolved']);
+
+        // 4. createTab
+        events.length = 0;
+        await registeredHandlers.get('herdr-collie.createTab')!({ rawId: 'ws-1' });
+        events.push('resolved');
+        expect(events).to.deep.equal(['herdr:tab:create', 'resolved']);
+
+        // 5. closeTab
+        events.length = 0;
+        mockState.warningMessageResponse = 'Close Tab';
+        await registeredHandlers.get('herdr-collie.closeTab')!({ tabId: 'tab-1', label: 'Tab 1' });
+        events.push('resolved');
+        expect(events).to.deep.equal(['herdr:tab:close', 'resolved']);
+
+        // 6. removeWorktree (non-worktree close branch)
+        events.length = 0;
+        mockState.warningMessageResponse = 'Close Workspace';
+        await registeredHandlers.get('herdr-collie.removeWorktree')!({
+            cwd: nonWorktreeDir,
+            rawId: 'ws-nonwt',
+            label: 'NonWorktree'
+        });
+        events.push('resolved');
+        expect(events).to.deep.equal(['herdr:workspace:close', 'resolved']);
+        expect(refreshCount).to.equal(6);
+    });
 });

@@ -260,8 +260,12 @@ export function registerWorktreeCommands(context: vscode.ExtensionContext, ctx: 
             );
             if (confirm !== closeBtn) return;
             if (targetId && isSafeCliTargetId(targetId)) {
-                execHerdr(['--session', sessionName, 'workspace', 'close', targetId], { skipAutoStart: true }, () => {
-                    ctx.refreshAllProviders();
+                const closeTargetId = targetId;
+                await new Promise<void>((resolve) => {
+                    execHerdr(['--session', sessionName, 'workspace', 'close', closeTargetId], { skipAutoStart: true }, () => {
+                        ctx.refreshAllProviders();
+                        resolve();
+                    });
                 });
             }
             return;

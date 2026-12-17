@@ -14,7 +14,8 @@ import {
     invalidateWorktreeCache,
     getWorktreeQueryCacheSizeForTesting,
     resolveGitContextForUri,
-    collectBranchLogSummary
+    collectBranchLogSummary,
+    computeGitRelativePath
 } from '../../gitContext';
 
 describe('gitContext Unit Tests', () => {
@@ -134,5 +135,11 @@ describe('gitContext Unit Tests', () => {
         } finally {
             fs.rmSync(tempRoot, { recursive: true, force: true });
         }
+    });
+
+    it('computeGitRelativePath preserves ..-prefixed filenames inside repo root while falling back on parent escapes', () => {
+        expect(computeGitRelativePath('/repo', '/repo/..env')).to.equal('..env');
+        expect(computeGitRelativePath('/repo', '/repo/..config/settings.json')).to.equal('..config/settings.json');
+        expect(computeGitRelativePath('/repo', '/outside/file.ts')).to.equal('/outside/file.ts');
     });
 });

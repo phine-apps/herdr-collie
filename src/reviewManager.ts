@@ -10,7 +10,7 @@ import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import * as l10n from '@vscode/l10n';
 import { runGitCmd, getErrorMessage, GIT_CMD_MAX_BUFFER_BYTES, GIT_CMD_TIMEOUT_MS } from './executors';
-import { formatCodeFence, safeRealPath } from './formatters';
+import { formatCodeFence, isRelativePathWithinRoot, safeRealPath } from './formatters';
 import { isWorkspaceTrusted } from './workspaceTrust';
 
 function runGitWithEnv(args: string[], cwd: string, extraEnv: Record<string, string>): Promise<string> {
@@ -271,8 +271,13 @@ export class HerdrReviewController implements vscode.Disposable {
         let relPath = uri.fsPath;
         if (targetRootPath && uri.fsPath) {
             const candidate = path.relative(targetRootPath, uri.fsPath).replace(/\\/g, '/');
-            if (candidate && !candidate.startsWith('..') && !path.isAbsolute(candidate)) {
+            if (isRelativePathWithinRoot(candidate)) {
                 relPath = candidate;
+            } else {
+                const realCandidate = path.relative(safeRealPath(targetRootPath), safeRealPath(uri.fsPath)).replace(/\\/g, '/');
+                if (isRelativePathWithinRoot(realCandidate)) {
+                    relPath = realCandidate;
+                }
             }
         }
         if (relPath === uri.fsPath && vscode && vscode.workspace && typeof vscode.workspace.asRelativePath === 'function') {
@@ -554,7 +559,7 @@ export function parseGitDiffNameStatus(output: string, repoRoot: string): Change
                 originalFilePath: origPath,
                 fileName: path.basename(newPath),
                 status: kind === 'R' ? 'R' : 'A',
-                statusLabel: kind === 'R' ? 'Renamed' : 'Added',
+                statusLabel: kind === 'R' ? l10n.t('Renamed') : l10n.t('Added'),
                 fullPath: path.resolve(repoRoot, newPath)
             });
             continue;
@@ -562,16 +567,16 @@ export function parseGitDiffNameStatus(output: string, repoRoot: string): Change
 
         const filePath = unquoteGitPath(parts[1]);
         let status: ChangedFileInfo['status'] = 'M';
-        let statusLabel = 'Modified';
+        let statusLabel = l10n.t('Modified');
         if (kind === 'A') {
             status = 'A';
-            statusLabel = 'Added';
+            statusLabel = l10n.t('Added');
         } else if (kind === 'D') {
             status = 'D';
-            statusLabel = 'Deleted';
+            statusLabel = l10n.t('Deleted');
         } else if (kind === 'R') {
             status = 'R';
-            statusLabel = 'Renamed';
+            statusLabel = l10n.t('Renamed');
         }
 
         results.push({
@@ -678,7 +683,7 @@ export async function getWorktreeChangedFiles(
                     filePath,
                     fileName: path.basename(filePath),
                     status: '??',
-                    statusLabel: 'Untracked',
+                    statusLabel: l10n.t('Untracked'),
                     fullPath: path.resolve(worktreePath, filePath)
                 });
             }

@@ -4,7 +4,9 @@
  */
 import { expect } from 'chai';
 import '../helpers/mockVscode';
+import * as l10n from '@vscode/l10n';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import cp = require('child_process');
 import {
@@ -17,6 +19,7 @@ import {
     ReviewCommentItem,
     parseGitStatusPorcelain,
     parseGitDiffNameStatus,
+    getWorktreeChangedFiles,
     validateCheckpointRef,
     listReviewCheckpoints,
     deleteReviewCheckpoint,
@@ -536,6 +539,71 @@ describe('reviewManager Unit Tests', () => {
             const added = controller.addCommentFromEditor(uri, 12, 15, 'Add rate limit', 'login()', wtRoot);
             expect(added.filePath).to.equal('src/auth.ts');
             controller.dispose();
+        });
+
+        it('addCommentFromEditor preserves ..-prefixed filenames and resolves symlinked targetRootPath', () => {
+            const controller = new HerdrReviewController();
+            const vscodeMock = require('vscode');
+            const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-review-rel-'));
+            const realWt = path.join(tempRoot, 'real-wt');
+            const linkWt = path.join(tempRoot, 'link-wt');
+            fs.mkdirSync(path.join(realWt, 'src'), { recursive: true });
+            fs.writeFileSync(path.join(realWt, 'src', 'auth.ts'), 'export function auth() {}\n', 'utf8');
+            fs.symlinkSync(realWt, linkWt, process.platform === 'win32' ? 'junction' : undefined);
+
+            try {
+                const dotDotUri = vscodeMock.Uri.file(path.join(realWt, '..env'));
+                const addedDotDot = controller.addCommentFromEditor(dotDotUri, 1, 1, 'Check env', 'KEY=1', realWt);
+                expect(addedDotDot.filePath).to.equal('..env');
+
+                const symlinkFileUri = vscodeMock.Uri.file(path.join(realWt, 'src', 'auth.ts'));
+                const addedSymlink = controller.addCommentFromEditor(symlinkFileUri, 5, 6, 'Check symlink', 'auth()', linkWt);
+                expect(addedSymlink.filePath).to.equal('src/auth.ts');
+            } finally {
+                controller.dispose();
+                fs.rmSync(tempRoot, { recursive: true, force: true });
+            }
+        });
+
+        it('localizes statusLabel in parseGitDiffNameStatus and getWorktreeChangedFiles when l10n bundle is active', async () => {
+            const origExecFile = cp.execFile;
+            l10n.config({
+                contents: {
+                    Added: '追加',
+                    Modified: '変更',
+                    Deleted: '削除',
+                    Renamed: '名前変更',
+                    Untracked: '未追跡'
+                }
+            });
+            try {
+                const parsed = parseGitDiffNameStatus(
+                    ['A\tsrc/a.ts', 'M\tsrc/m.ts', 'D\tsrc/d.ts', 'R100\tsrc/old.ts\tsrc/new.ts'].join('\n'),
+                    '/tmp/wt-l10n'
+                );
+                expect(parsed.map(p => p.statusLabel)).to.deep.equal(['追加', '変更', '削除', '名前変更']);
+
+                (cp as any).execFile = (_file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                    const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                    if (args[0] === 'diff') {
+                        callback?.(null, 'M\tsrc/tracked.ts\n', '');
+                    } else if (args[0] === 'ls-files') {
+                        callback?.(null, 'src/untracked.ts\n', '');
+                    } else {
+                        callback?.(null, '', '');
+                    }
+                    return {} as any;
+                };
+
+                const changes = await getWorktreeChangedFiles('/tmp/wt-l10n', 'HEAD');
+                expect(changes.map(c => ({ filePath: c.filePath, statusLabel: c.statusLabel }))).to.deep.equal([
+                    { filePath: 'src/tracked.ts', statusLabel: '変更' },
+                    { filePath: 'src/untracked.ts', statusLabel: '未追跡' }
+                ]);
+            } finally {
+                (cp as any).execFile = origExecFile;
+                l10n.config({ contents: {} });
+            }
         });
     });
 

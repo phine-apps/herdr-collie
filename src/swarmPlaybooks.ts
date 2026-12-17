@@ -6,8 +6,9 @@ import type * as vscodeTypes from 'vscode';
 import * as l10n from '@vscode/l10n';
 import * as fs from 'fs';
 import * as path from 'path';
+import { execHerdr } from './executors';
 import { ParsedIntegrationInfo } from './parsers';
-import { HerdrSocketClient } from './socketClient';
+import { HerdrSocketClient, isSafeCliTargetId } from './socketClient';
 import { ensureWorkspaceTrustedForAction } from './workspaceTrust';
 import {
     AgentOptionItem,
@@ -112,9 +113,21 @@ export interface PlaybookExecutionDeps {
     createWorktreeFn?: (repoRoot: string, branchName: string, worktreePath: string, baseBranch?: string) => Promise<void>;
     bootstrapWorktreeFn?: (repoRoot: string, worktreePath: string, options?: WorktreeBootstrapOptions) => Promise<WorktreeBootstrapResult>;
     createHerdrWorkspaceFn?: (options: CreateHerdrWorkspaceOptions) => Promise<CreateHerdrWorkspaceResult>;
+    closeHerdrWorkspaceFn?: (sessionName: string, workspaceId: string) => Promise<void>;
     splitHerdrPaneFn?: (options: SplitHerdrPaneOptions) => Promise<string>;
     startAgentInPaneFn?: (options: StartAgentInPaneOptions) => Promise<StartAgentInPaneResult>;
     rollbackWorktreeFn?: (repoRoot: string, worktreePath: string, branchName?: string, deleteBranch?: boolean) => Promise<void>;
+}
+
+async function closeHerdrWorkspaceBestEffort(sessionName: string, workspaceId: string): Promise<void> {
+    if (!workspaceId || !isSafeCliTargetId(workspaceId)) {
+        return;
+    }
+    await new Promise<void>((resolve) => {
+        execHerdr(['--session', sessionName, 'workspace', 'close', workspaceId], { skipAutoStart: true }, () => {
+            resolve();
+        });
+    });
 }
 
 /**
@@ -510,6 +523,7 @@ export async function executeBestOfNPlaybook(options: {
     const createWt = deps.createWorktreeFn || createWorktree;
     const bootstrapWt = deps.bootstrapWorktreeFn || bootstrapWorktreeEnvironment;
     const createWs = deps.createHerdrWorkspaceFn || createHerdrWorkspace;
+    const closeWs = deps.closeHerdrWorkspaceFn || closeHerdrWorkspaceBestEffort;
     const startAgent = deps.startAgentInPaneFn || startAgentInPane;
     const rollbackWt = deps.rollbackWorktreeFn || rollbackCreatedWorktree;
     const resolvedBootstrapOpts = bootstrapOptions ?? getWorktreeBootstrapOptions();
@@ -554,6 +568,9 @@ export async function executeBestOfNPlaybook(options: {
             });
 
             if (!ws.rootPaneId) {
+                if (ws.workspaceId) {
+                    await closeWs(sessionName, ws.workspaceId).catch(() => {});
+                }
                 if (worktreeCreated) {
                     await rollbackWt(repoRoot, cand.worktreePath, cand.branchName, branchCreatedByUs);
                 }
@@ -648,6 +665,7 @@ export async function executeImplementReviewPlaybook(options: {
     const createWt = deps.createWorktreeFn || createWorktree;
     const bootstrapWt = deps.bootstrapWorktreeFn || bootstrapWorktreeEnvironment;
     const createWs = deps.createHerdrWorkspaceFn || createHerdrWorkspace;
+    const closeWs = deps.closeHerdrWorkspaceFn || closeHerdrWorkspaceBestEffort;
     const splitPane = deps.splitHerdrPaneFn || splitHerdrPane;
     const startAgent = deps.startAgentInPaneFn || startAgentInPane;
     const rollbackWt = deps.rollbackWorktreeFn || rollbackCreatedWorktree;
@@ -713,6 +731,9 @@ export async function executeImplementReviewPlaybook(options: {
     }
 
     if (!ws.rootPaneId) {
+        if (ws.workspaceId) {
+            await closeWs(sessionName, ws.workspaceId).catch(() => {});
+        }
         if (worktreeCreated && plan.branchName) {
             await rollbackWt(repoRoot, plan.worktreePath, plan.branchName, branchCreatedByUs);
         }
@@ -730,7 +751,6 @@ export async function executeImplementReviewPlaybook(options: {
             playbook: 'implement-review',
             launched: [],
             failures: [errOutcome],
-            primaryWorkspaceId: ws.workspaceId,
             primaryWorktreePath: plan.worktreePath,
             ...(warnings.length > 0 ? { warnings } : {})
         };

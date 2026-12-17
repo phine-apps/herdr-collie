@@ -27,7 +27,8 @@ import {
     formatAgentDisplay,
     getEffectiveAgentBadgeIcon,
     safeRealPath,
-    isSameOrSubPath
+    isSameOrSubPath,
+    isRelativePathWithinRoot
 } from './formatters';
 import { AttentionTracker, AttentionSummary, AttentionJumpResult } from './attentionTracker';
 import { isWorkspaceTrusted } from './workspaceTrust';
@@ -117,7 +118,7 @@ export function collectWorkspaceErrorsForAgent(agentCwd?: string): AutoVerifyDia
         let relPath = '';
         if (hasAbsoluteCwd && cwdReal && fileReal && path.isAbsolute(fileReal)) {
             const candidate = path.relative(cwdReal, fileReal).replace(/\\/g, '/');
-            if (candidate && !candidate.startsWith('..')) {
+            if (isRelativePathWithinRoot(candidate)) {
                 relPath = candidate;
             }
         }

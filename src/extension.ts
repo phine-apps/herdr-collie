@@ -572,7 +572,7 @@ export function activate(context: vscode.ExtensionContext) {
     let refreshDebounceFirstScheduledAt: number | null = null;
     let pendingIncludeHUDs = false;
     let pendingIncludeSessions = false;
-    let pendingSnapshotMaxAgeMs = 0;
+    let pendingSnapshotMaxAgeMs: number | null = null;
     const scheduleRefreshAllProviders = (
         delayMs = 120,
         options?: { includeHUDs?: boolean; includeSessions?: boolean; snapshotMaxAgeMs?: number }
@@ -586,9 +586,12 @@ export function activate(context: vscode.ExtensionContext) {
         if (options?.includeSessions ?? true) {
             pendingIncludeSessions = true;
         }
-        if (typeof options?.snapshotMaxAgeMs === 'number') {
-            pendingSnapshotMaxAgeMs = Math.max(pendingSnapshotMaxAgeMs, options.snapshotMaxAgeMs);
-        }
+        const requestedMaxAgeMs = typeof options?.snapshotMaxAgeMs === 'number'
+            ? Math.max(0, options.snapshotMaxAgeMs)
+            : 0;
+        pendingSnapshotMaxAgeMs = pendingSnapshotMaxAgeMs === null
+            ? requestedMaxAgeMs
+            : Math.min(pendingSnapshotMaxAgeMs, requestedMaxAgeMs);
         const now = Date.now();
         if (refreshDebounceFirstScheduledAt === null) {
             refreshDebounceFirstScheduledAt = now;
@@ -606,10 +609,10 @@ export function activate(context: vscode.ExtensionContext) {
             }
             const includeHUDs = pendingIncludeHUDs;
             const includeSessions = pendingIncludeSessions;
-            const snapshotMaxAgeMs = pendingSnapshotMaxAgeMs;
+            const snapshotMaxAgeMs = pendingSnapshotMaxAgeMs ?? 0;
             pendingIncludeHUDs = false;
             pendingIncludeSessions = false;
-            pendingSnapshotMaxAgeMs = 0;
+            pendingSnapshotMaxAgeMs = null;
             refreshAllProviders({ includeHUDs, includeSessions, snapshotMaxAgeMs });
         }, effectiveDelayMs);
     };
@@ -725,6 +728,7 @@ export function activate(context: vscode.ExtensionContext) {
                 refreshDebounceTimer = null;
             }
             refreshDebounceFirstScheduledAt = null;
+            pendingSnapshotMaxAgeMs = null;
             if (syncSelectionTimer) {
                 clearTimeout(syncSelectionTimer);
                 syncSelectionTimer = null;

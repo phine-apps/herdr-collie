@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import * as l10n from '@vscode/l10n';
 import * as path from 'path';
 import { getErrorMessage } from '../executors';
-import { isSameOrSubPath } from '../formatters';
+import { findAgentForWorktree, isSameOrSubPath, isSameResolvedPath } from '../formatters';
 import {
     ReviewCheckpoint,
     ReviewChangeTreeItem,
@@ -355,6 +355,7 @@ export function registerReviewCommands(context: vscode.ExtensionContext, ctx: Co
         }
 
         const worktrees = await listGitWorktrees(repoRoot);
+        const allWorktreePaths = worktrees.map(w => w.worktree);
         const linkedWorktrees = worktrees.filter(w => !w.isMain && w.worktree !== repoRoot);
         const currentAgents = ctx.getAgentItems();
         const activeTarget = ctx.reviewChangesProvider.getReviewTarget();
@@ -376,14 +377,14 @@ export function registerReviewCommands(context: vscode.ExtensionContext, ctx: Co
             },
             ...linkedWorktrees.map(wt => {
                 const branchLabel = wt.branch || path.basename(wt.worktree);
-                const matchedAgent = currentAgents.find(a => a.cwd && isSameOrSubPath(a.cwd, wt.worktree));
+                const matchedAgent = findAgentForWorktree(wt.worktree, allWorktreePaths, currentAgents);
                 const agentText = matchedAgent
                     ? l10n.t('Agent: {0}', typeof matchedAgent.label === 'string' ? matchedAgent.label : (matchedAgent.rawId || ''))
                     : undefined;
                 const card = scorecards.get(wt.worktree);
                 const badgeText = card ? formatWorktreeScorecardBadge(card) : undefined;
                 const detail = [badgeText, agentText].filter(Boolean).join(' | ') || undefined;
-                const isSelected = activeTarget?.kind === 'worktree' && activeTarget.worktreePath === wt.worktree;
+                const isSelected = activeTarget?.kind === 'worktree' && isSameResolvedPath(activeTarget.worktreePath, wt.worktree);
                 return {
                     label: `$(git-branch) ${branchLabel}`,
                     description: isSelected ? `${l10n.t('(active)')} | ${wt.worktree}` : wt.worktree,
