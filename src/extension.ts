@@ -174,12 +174,15 @@ export function activate(context: vscode.ExtensionContext) {
     };
 
     const ensureSessionServerAfterConfigReady = async (sessionName?: string): Promise<boolean> => {
-        if (!isWorkspaceTrusted(vscode)) {
+        if (isDisposed || !isWorkspaceTrusted(vscode)) {
             return false;
         }
         const cm = ensureConfigManagerInitialized();
         await cm.ready.catch(() => undefined);
         await cm.whenIdle().catch(() => undefined);
+        if (isDisposed || !isWorkspaceTrusted(vscode)) {
+            return false;
+        }
         return await ensureSessionServerRunning(sessionName);
     };
 

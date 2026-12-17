@@ -19,6 +19,9 @@ describe('Extension Lifecycle & Wiring Unit Tests', () => {
     let origConfigPathEnv: string | undefined;
     let origExecFile: any;
     let origSpawn: any;
+    let origEnsureSessionServerRunning: any;
+    let origIsCommandAvailable: any;
+    let origSocketConnect: any;
     let origCommandsRegister: any;
     let origWindowExtras: Record<string, any>;
     let origWorkspaceExtras: Record<string, any>;
@@ -43,6 +46,11 @@ describe('Extension Lifecycle & Wiring Unit Tests', () => {
         spawnCount = 0;
         origExecFile = cp.execFile;
         origSpawn = cp.spawn;
+        const executors = require('../../executors');
+        const { HerdrSocketClient } = require('../../socketClient');
+        origEnsureSessionServerRunning = executors.ensureSessionServerRunning;
+        origIsCommandAvailable = executors.isCommandAvailable;
+        origSocketConnect = HerdrSocketClient.prototype.connect;
 
         (cp as any).execFile = (file: string, args: string[], optionsOrCb?: any, cb?: any) => {
             execFileCalls.push({ file, args: Array.isArray(args) ? [...args] : [] });
@@ -113,6 +121,11 @@ describe('Extension Lifecycle & Wiring Unit Tests', () => {
         setOriginalConfigPathForTesting(null);
         (cp as any).execFile = origExecFile;
         (cp as any).spawn = origSpawn;
+        const executors = require('../../executors');
+        const { HerdrSocketClient } = require('../../socketClient');
+        executors.ensureSessionServerRunning = origEnsureSessionServerRunning;
+        executors.isCommandAvailable = origIsCommandAvailable;
+        HerdrSocketClient.prototype.connect = origSocketConnect;
         (mockVscode.commands as any).registerCommand = origCommandsRegister;
         if (origWindowExtras.terminals) {
             Object.defineProperty(mockVscode.window, 'terminals', origWindowExtras.terminals);
@@ -334,12 +347,17 @@ describe('Extension Lifecycle & Wiring Unit Tests', () => {
         const origEnsureServer = executors.ensureSessionServerRunning;
         const origIsCmdAvail = executors.isCommandAvailable;
         let releaseServer!: (ok: boolean) => void;
-        executors.ensureSessionServerRunning = () => new Promise<boolean>(resolve => { releaseServer = resolve; });
+        let markServerStartedEntered!: () => void;
+        const serverStartedEntered = new Promise<void>(resolve => { markServerStartedEntered = resolve; });
+        executors.ensureSessionServerRunning = () => new Promise<boolean>(resolve => {
+            releaseServer = resolve;
+            markServerStartedEntered();
+        });
         executors.isCommandAvailable = async () => true;
 
         try {
             activate(fakeContext);
-            await new Promise(resolve => setTimeout(resolve, 20));
+            await serverStartedEntered;
 
             // Dispose extension subscriptions before server startup finishes
             for (const sub of fakeContext.subscriptions) {
@@ -347,7 +365,7 @@ describe('Extension Lifecycle & Wiring Unit Tests', () => {
             }
             fakeContext.subscriptions = [];
 
-            releaseServer?.(true);
+            releaseServer(true);
             await new Promise(resolve => setTimeout(resolve, 50));
 
             const autoBindCalls = execFileCalls.filter(c =>
@@ -370,9 +388,18 @@ describe('Extension Lifecycle & Wiring Unit Tests', () => {
         const origEnsureServer = executors.ensureSessionServerRunning;
         const origConnect = HerdrSocketClient.prototype.connect;
         let releaseServer!: (ok: boolean) => void;
+        let markServerStartedEntered!: () => void;
+        const serverStartedEntered = new Promise<void>(resolve => { markServerStartedEntered = resolve; });
         const connectedSessions: string[] = [];
 
-        executors.ensureSessionServerRunning = () => new Promise<boolean>(resolve => { releaseServer = resolve; });
+        executors.ensureSessionServerRunning = (sessionName?: string) => new Promise<boolean>(resolve => {
+            if (sessionName === 'switched-after-dispose') {
+                releaseServer = resolve;
+                markServerStartedEntered();
+            } else {
+                resolve(true);
+            }
+        });
         HerdrSocketClient.prototype.connect = function (this: any) {
             connectedSessions.push(this.sessionName);
         };
@@ -385,14 +412,14 @@ describe('Extension Lifecycle & Wiring Unit Tests', () => {
             const configPromises = [...mockState.configurationChangeListeners].map(listener =>
                 listener({ affectsConfiguration: (s: string) => s === 'herdr-collie.sessionName' })
             );
-            await new Promise(resolve => setTimeout(resolve, 20));
+            await serverStartedEntered;
 
             for (const sub of fakeContext.subscriptions) {
                 try { sub.dispose?.(); } catch {}
             }
             fakeContext.subscriptions = [];
 
-            releaseServer?.(true);
+            releaseServer(true);
             await Promise.all(configPromises);
             await new Promise(resolve => setTimeout(resolve, 20));
 
