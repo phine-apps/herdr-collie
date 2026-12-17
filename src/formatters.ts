@@ -383,6 +383,19 @@ export function isSameOrSubPath(candidatePath?: string, basePath?: string): bool
     return candidateNorm.startsWith(prefix);
 }
 
+/**
+ * Checks whether a `path.relative()` result represents a strict path inside the root directory
+ * (non-empty, not `..`, not escaping via `../` or `..\\`, and not absolute).
+ * Unlike `!rel.startsWith('..')`, this safely accepts valid filenames starting with `..` (e.g. `..env`).
+ */
+export function isRelativePathWithinRoot(relPath: string): boolean {
+    return Boolean(relPath)
+        && relPath !== '..'
+        && !relPath.startsWith('../')
+        && !relPath.startsWith('..\\')
+        && !path.isAbsolute(relPath);
+}
+
 export function safeRealPath(targetPath: string): string {
     try {
         return typeof fs.realpathSync.native === 'function'

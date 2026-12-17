@@ -429,4 +429,58 @@ describe('Extension Lifecycle & Wiring Unit Tests', () => {
             HerdrSocketClient.prototype.connect = origConnect;
         }
     });
+
+    it('preserves fresh (maxAgeMs=0) refresh intent when connect and event coalesce within the debounce window', async () => {
+        mockVscode.workspace.isTrusted = true;
+        mockState.configurations.set('herdr-collie.autoStartServer', true);
+        mockState.configurations.set('herdr-collie.sessionName', 'coalesce-session');
+
+        const executors = require('../../executors');
+        const { HerdrSocketClient } = require('../../socketClient');
+        const { HerdrWorkspaceProvider } = require('../../sidebarProviders');
+        const origEnsureServer = executors.ensureSessionServerRunning;
+        const origConnect = HerdrSocketClient.prototype.connect;
+        const origWsRefresh = HerdrWorkspaceProvider.prototype.refresh;
+
+        let capturedClient: any;
+        const refreshMaxAges: Array<number | undefined> = [];
+
+        executors.ensureSessionServerRunning = async () => true;
+        HerdrSocketClient.prototype.connect = function (this: any) {
+            capturedClient = this;
+            Object.defineProperty(this, 'isConnected', { configurable: true, get: () => true });
+        };
+        HerdrWorkspaceProvider.prototype.refresh = function (opts?: { maxAgeMs?: number }) {
+            refreshMaxAges.push(opts?.maxAgeMs);
+        };
+
+        try {
+            activate(fakeContext);
+            expect(capturedClient).to.exist;
+
+            // Case 1: fresh connect (maxAgeMs=0) followed by cached event (maxAgeMs=150) within debounce window
+            refreshMaxAges.length = 0;
+            capturedClient.emit('connect');
+            capturedClient.emit('event', { type: 'pane_updated' });
+            await new Promise(resolve => setTimeout(resolve, 180));
+            expect(refreshMaxAges).to.deep.equal([0, 0]);
+
+            // Case 2: cached event (maxAgeMs=150) followed by fresh connect (maxAgeMs=0) within debounce window
+            refreshMaxAges.length = 0;
+            capturedClient.emit('event', { type: 'pane_updated' });
+            capturedClient.emit('connect');
+            await new Promise(resolve => setTimeout(resolve, 180));
+            expect(refreshMaxAges).to.deep.equal([0, 0]);
+
+            // Case 3: cached event alone preserves maxAgeMs=150
+            refreshMaxAges.length = 0;
+            capturedClient.emit('event', { type: 'pane_updated' });
+            await new Promise(resolve => setTimeout(resolve, 180));
+            expect(refreshMaxAges).to.deep.equal([150, 150]);
+        } finally {
+            executors.ensureSessionServerRunning = origEnsureServer;
+            HerdrSocketClient.prototype.connect = origConnect;
+            HerdrWorkspaceProvider.prototype.refresh = origWsRefresh;
+        }
+    });
 });

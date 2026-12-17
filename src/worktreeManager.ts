@@ -29,6 +29,7 @@ import {
     formatCodeFence,
     formatGitHubIssueTaskPrompt,
     GitHubIssueSummary,
+    isRelativePathWithinRoot,
     normalizePathForComparison,
     safeRealPath,
     stripTerminalControlSequences
@@ -511,7 +512,7 @@ export function getWorktreeBootstrapOptions(): WorktreeBootstrapOptions {
 
 function isPathInsideRoot(rootDir: string, candidatePath: string): boolean {
     const rel = path.relative(rootDir, candidatePath);
-    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    return isRelativePathWithinRoot(rel);
 }
 
 /**

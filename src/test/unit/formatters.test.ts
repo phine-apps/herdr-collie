@@ -24,6 +24,7 @@ import {
     formatDurationCompact,
     findMatchingWorkspaceForCwd,
     isSameOrSubPath,
+    isRelativePathWithinRoot,
     stripTerminalControlSequences,
     formatGitHubIssueTaskPrompt,
     formatFailingPrChecksPrompt
@@ -1539,6 +1540,24 @@ describe('formatters Unit Tests', () => {
             } finally {
                 fs.rmSync(tempRoot, { recursive: true, force: true });
             }
+        });
+    });
+
+    describe('isRelativePathWithinRoot', () => {
+        it('accepts normal relative paths and ..-prefixed filenames inside root', () => {
+            expect(isRelativePathWithinRoot('src/app.ts')).to.be.true;
+            expect(isRelativePathWithinRoot('..env')).to.be.true;
+            expect(isRelativePathWithinRoot('..config.json')).to.be.true;
+            expect(isRelativePathWithinRoot('..dir/nested.ts')).to.be.true;
+            expect(isRelativePathWithinRoot('sub/..env')).to.be.true;
+        });
+
+        it('rejects empty paths, parent traversal, and absolute paths', () => {
+            expect(isRelativePathWithinRoot('')).to.be.false;
+            expect(isRelativePathWithinRoot('..')).to.be.false;
+            expect(isRelativePathWithinRoot('../outside.ts')).to.be.false;
+            expect(isRelativePathWithinRoot('..\\outside.ts')).to.be.false;
+            expect(isRelativePathWithinRoot('/abs/outside.ts')).to.be.false;
         });
     });
 });
