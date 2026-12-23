@@ -412,4 +412,70 @@ describe('WorkspaceDragAndDropController Unit Tests', () => {
             }
         });
     });
+
+    describe('WorkspaceDragAndDropController favorite group boundaries', () => {
+        const makeTransfer = (items: HerdrWorkspaceTreeItem[]) => ({
+            get: (mime: string) => mime === 'application/vnd.code.tree.herdr-collie.workspaces'
+                ? { value: items }
+                : undefined
+        }) as any;
+
+        it('reorders within favorites without leaking non-favorite IDs on downward drop', async () => {
+            const fav1 = new HerdrWorkspaceTreeItem('Fav 1', 'w3', mockVscode.TreeItemCollapsibleState.None, 'favoriteWorkspace', undefined, undefined, false, false, false, undefined, undefined, undefined, true);
+            const fav2 = new HerdrWorkspaceTreeItem('Fav 2', 'w4', mockVscode.TreeItemCollapsibleState.None, 'favoriteWorkspace', undefined, undefined, false, false, false, undefined, undefined, undefined, true);
+            const reg1 = new HerdrWorkspaceTreeItem('Reg 1', 'w1', mockVscode.TreeItemCollapsibleState.None, 'workspace');
+            const reg2 = new HerdrWorkspaceTreeItem('Reg 2', 'w2', mockVscode.TreeItemCollapsibleState.None, 'workspace');
+
+            const moves: Array<{ ids: string[]; before: string | null }> = [];
+            const mockSocket: any = {
+                isConnected: true,
+                moveWorkspaces: async (ids: string[], before: string | null) => {
+                    moves.push({ ids, before });
+                }
+            };
+            const controller = new WorkspaceDragAndDropController(() => [fav1, fav2, reg1, reg2], mockSocket);
+
+            // Downward drop of fav1 onto last favorite fav2 -> must pass before = null (NOT 'w1')
+            await controller.handleDrop(fav2, makeTransfer([fav1]), {} as any);
+            expect(moves).to.deep.equal([{ ids: ['w3'], before: null }]);
+
+            // Upward drop of fav2 onto fav1 -> before = 'w3'
+            await controller.handleDrop(fav1, makeTransfer([fav2]), {} as any);
+            expect(moves[1]).to.deep.equal({ ids: ['w4'], before: 'w3' });
+
+            // Downward drop of reg1 onto reg2 -> before = null
+            await controller.handleDrop(reg2, makeTransfer([reg1]), {} as any);
+            expect(moves[2]).to.deep.equal({ ids: ['w1'], before: null });
+        });
+
+        it('blocks cross-group drops, mixed-group drags, and dropping favorites onto empty space below non-favorites', async () => {
+            const fav1 = new HerdrWorkspaceTreeItem('Fav 1', 'w3', mockVscode.TreeItemCollapsibleState.None, 'favoriteWorkspace', undefined, undefined, false, false, false, undefined, undefined, undefined, true);
+            const reg1 = new HerdrWorkspaceTreeItem('Reg 1', 'w1', mockVscode.TreeItemCollapsibleState.None, 'workspace');
+            const reg2 = new HerdrWorkspaceTreeItem('Reg 2', 'w2', mockVscode.TreeItemCollapsibleState.None, 'workspace');
+
+            const moves: Array<{ ids: string[]; before: string | null }> = [];
+            const mockSocket: any = {
+                isConnected: true,
+                moveWorkspaces: async (ids: string[], before: string | null) => {
+                    moves.push({ ids, before });
+                }
+            };
+            const controller = new WorkspaceDragAndDropController(() => [fav1, reg1, reg2], mockSocket);
+
+            // Cross-group: non-favorite onto favorite
+            await controller.handleDrop(fav1, makeTransfer([reg1]), {} as any);
+            // Cross-group: favorite onto non-favorite
+            await controller.handleDrop(reg1, makeTransfer([fav1]), {} as any);
+            // Mixed-group multi-select
+            await controller.handleDrop(reg2, makeTransfer([fav1, reg1]), {} as any);
+            // Favorite dropped on empty space below non-favorites
+            await controller.handleDrop(undefined, makeTransfer([fav1]), {} as any);
+
+            expect(moves).to.be.empty;
+
+            // Regular item dropped on empty space below list still moves to end
+            await controller.handleDrop(undefined, makeTransfer([reg1]), {} as any);
+            expect(moves).to.deep.equal([{ ids: ['w1'], before: null }]);
+        });
+    });
 });

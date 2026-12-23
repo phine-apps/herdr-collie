@@ -77,6 +77,7 @@ import { registerReviewCommands } from './commands/reviewCommands';
 import { FocusHistory, FocusHistoryCoordinator } from './focusHistory';
 import { AgentPeekProvider, AGENT_PEEK_SCHEME } from './agentPeekProvider';
 import { HerdrTerminalLinkProvider } from './terminalLinkProvider';
+import { WorkspaceFavoritesStore } from './workspaceFavorites';
 
 export {
     computeGitRelativePath,
@@ -286,8 +287,23 @@ export function activate(context: vscode.ExtensionContext) {
         }
     });
     syncFocusHistoryContext();
-    const workspaceProvider = new HerdrWorkspaceProvider('workspaces', socketClient, getActiveSidebarSession, context.extensionUri, (agents) => agentHUD.enrichAgentsWithStateMetadata(agents));
-    const agentProvider = new HerdrWorkspaceProvider('agents', socketClient, getActiveSidebarSession, context.extensionUri, (agents) => agentHUD.enrichAgentsWithStateMetadata(agents));
+    const workspaceFavorites = new WorkspaceFavoritesStore(context.globalState);
+    const workspaceProvider = new HerdrWorkspaceProvider(
+        'workspaces',
+        socketClient,
+        getActiveSidebarSession,
+        context.extensionUri,
+        (agents) => agentHUD.enrichAgentsWithStateMetadata(agents),
+        workspaceFavorites
+    );
+    const agentProvider = new HerdrWorkspaceProvider(
+        'agents',
+        socketClient,
+        getActiveSidebarSession,
+        context.extensionUri,
+        (agents) => agentHUD.enrichAgentsWithStateMetadata(agents),
+        workspaceFavorites
+    );
     const syncFilterContext = () => {
         void Promise.resolve(
             vscode.commands.executeCommand('setContext', 'herdr-collie.workspaceFilterActive', workspaceProvider.hasActiveFilter())
@@ -867,6 +883,10 @@ export function activate(context: vscode.ExtensionContext) {
                         }
                         vscode.window.showInformationMessage(l10n.t('Session "{0}" deleted.', trimmedSession));
                         focusHistory.clearSession(trimmedSession);
+                        await workspaceFavorites.clearSession(trimmedSession);
+                        if (isDisposed) {
+                            return;
+                        }
                         syncFocusHistoryContext();
 
                         if (activeSidebarSession === trimmedSession) {
@@ -1131,6 +1151,7 @@ export function activate(context: vscode.ExtensionContext) {
         sessionProvider,
         workspaceProvider,
         agentProvider,
+        workspaceFavorites,
         agentHUD,
         reviewController,
         reviewChangesProvider,

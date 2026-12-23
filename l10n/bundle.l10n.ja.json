@@ -592,5 +592,11 @@
   "Open {0}": "{0} を開く",
   "File not found: {0}": "ファイルが見つかりません: {0}",
   "Failed to open file: {0}": "ファイルを開けませんでした: {0}",
-  "Failed to snapshot uncommitted changes": "未コミットの変更のスナップショット作成に失敗しました"
+  "Failed to snapshot uncommitted changes": "未コミットの変更のスナップショット作成に失敗しました",
+  "★ Favorite workspace": "★ お気に入りワークスペース",
+  "Favorite": "お気に入り",
+  "Toggle Favorite Workspace": "お気に入りワークスペースを切り替え",
+  "Select a workspace to star or unstar": "お気に入り登録／解除するワークスペースを選択してください",
+  "Added \"{0}\" to favorites": "\"{0}\" をお気に入りに追加しました",
+  "Removed \"{0}\" from favorites": "\"{0}\" をお気に入りから解除しました"
 }

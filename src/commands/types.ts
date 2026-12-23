@@ -11,6 +11,7 @@ import { HerdrSessionProvider, HerdrWorkspaceProvider } from '../sidebarProvider
 import { HerdrSocketClient } from '../socketClient';
 import { TerminalShellMonitor } from '../terminalShellManager';
 import { HerdrWorkspaceTreeItem } from '../workspaceDragAndDrop';
+import { WorkspaceFavoritesStore } from '../workspaceFavorites';
 import { GitWorktreeInfo } from '../parsers';
 import { WorktreeScorecard } from '../worktreeManager';
 
@@ -43,6 +44,7 @@ export interface CommandContext {
     sessionProvider: HerdrSessionProvider;
     workspaceProvider?: HerdrWorkspaceProvider;
     agentProvider: HerdrWorkspaceProvider;
+    workspaceFavorites?: WorkspaceFavoritesStore;
     agentHUD: AgentHUD;
     reviewController: HerdrReviewController;
     reviewChangesProvider: HerdrReviewChangesProvider;

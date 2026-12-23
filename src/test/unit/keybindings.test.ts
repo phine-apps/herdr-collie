@@ -234,4 +234,42 @@ describe('Keybindings & Command Configuration in package.json', () => {
         expect(palette.find((m: any) => m.command === 'herdr-collie.filterAgents')).to.exist;
         expect(palette.find((m: any) => m.command === 'herdr-collie.clearAgentFilter')?.when).to.equal('herdr-collie.agentFilterActive');
     });
+
+    it('should register workspace favorite commands and keep all workspace item actions wired for favorited contextValues', () => {
+        const commandMap = new Map<string, any>(
+            (pkg.contributes.commands || []).map((c: any) => [c.command, c])
+        );
+        expect(commandMap.get('herdr-collie.favoriteWorkspace')?.icon).to.equal('$(star-empty)');
+        expect(commandMap.get('herdr-collie.unfavoriteWorkspace')?.icon).to.equal('$(star-full)');
+        expect(commandMap.get('herdr-collie.toggleFavoriteWorkspace')?.icon).to.equal('$(star-full)');
+
+        const itemContext = pkg.contributes.menus['view/item/context'] || [];
+        const favInline = itemContext.find((m: any) => m.command === 'herdr-collie.favoriteWorkspace' && m.group === 'inline@-1');
+        const unfavInline = itemContext.find((m: any) => m.command === 'herdr-collie.unfavoriteWorkspace' && m.group === 'inline@-1');
+        expect(favInline?.when).to.include('viewItem == workspace');
+        expect(favInline?.when).to.include('viewItem == worktreeWorkspace');
+        expect(unfavInline?.when).to.include('viewItem == favoriteWorkspace');
+        expect(unfavInline?.when).to.include('viewItem == favoriteWorktreeWorkspace');
+
+        for (const cmd of ['herdr-collie.renameWorkspace', 'herdr-collie.closeWorkspace']) {
+            const entry = itemContext.find((m: any) => m.command === cmd);
+            expect(entry?.when, `${cmd} must support favoriteWorkspace`).to.include('favoriteWorkspace');
+        }
+        for (const cmd of ['herdr-collie.reviewWorktree', 'herdr-collie.createPullRequestFromWorktree', 'herdr-collie.mergeWorktree', 'herdr-collie.removeWorktree']) {
+            const entry = itemContext.find((m: any) => m.command === cmd);
+            expect(entry?.when, `${cmd} must support favoriteWorktreeWorkspace`).to.include('favoriteWorktreeWorkspace');
+        }
+        for (const cmd of ['herdr-collie.openWorkspaceInNewWindow', 'herdr-collie.createTab']) {
+            const entry = itemContext.find((m: any) => m.command === cmd);
+            expect(entry?.when, `${cmd} must support favoriteWorkspace`).to.include('favoriteWorkspace');
+            expect(entry?.when, `${cmd} must support favoriteWorktreeWorkspace`).to.include('favoriteWorktreeWorkspace');
+        }
+
+        const palette = pkg.contributes.menus.commandPalette || [];
+        expect(palette.find((m: any) => m.command === 'herdr-collie.favoriteWorkspace')?.when).to.equal('false');
+        expect(palette.find((m: any) => m.command === 'herdr-collie.unfavoriteWorkspace')?.when).to.equal('false');
+        const togglePalette = palette.find((m: any) => m.command === 'herdr-collie.toggleFavoriteWorkspace');
+        expect(togglePalette).to.exist;
+        expect(togglePalette.when).to.be.undefined;
+    });
 });

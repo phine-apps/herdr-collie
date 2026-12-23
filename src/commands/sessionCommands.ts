@@ -21,7 +21,8 @@ import {
 import { HerdrSessionSnapshot, validateSessionName, isSafeCliTargetId } from '../socketClient';
 import { listGitWorktrees, getRepoRoot, openWorkspaceFolderInWindow } from '../worktreeManager';
 import { HerdrWorkspaceTreeItem, HerdrTabTreeItem } from '../workspaceDragAndDrop';
-import { ensureWorkspaceTrustedForAction } from '../workspaceTrust';
+import { partitionWorkspacesByFavorite } from '../workspaceFavorites';
+import { ensureWorkspaceTrustedForAction, isWorkspaceTrusted } from '../workspaceTrust';
 import { getWorktreesForCwds } from '../gitContext';
 import { fetchActiveSessions, fetchRunningSessions, TargetQuickPickItem, SessionQuickPickItem } from '../herdrBridge';
 import { FocusHistoryEntry } from '../focusHistory';
@@ -49,6 +50,55 @@ function extractAgentTargetId(item: unknown): string | undefined {
         }
     }
     return undefined;
+}
+
+const ALLOWED_WORKSPACE_CONTEXT_VALUES = new Set([
+    'workspace',
+    'favoriteWorkspace',
+    'worktreeWorkspace',
+    'favoriteWorktreeWorkspace'
+]);
+
+function hasRejectedWorkspaceContextValue(item: unknown): boolean {
+    if (!item || typeof item !== 'object' || !('contextValue' in item)) {
+        return false;
+    }
+    const contextValue = (item as { contextValue?: unknown }).contextValue;
+    if (contextValue === undefined) {
+        return false;
+    }
+    return typeof contextValue !== 'string' || !ALLOWED_WORKSPACE_CONTEXT_VALUES.has(contextValue);
+}
+
+function extractWorkspaceTargetId(item: unknown): string | undefined {
+    if (typeof item === 'string') {
+        const trimmed = item.trim();
+        return trimmed || undefined;
+    }
+    if (!item || typeof item !== 'object' || hasRejectedWorkspaceContextValue(item)) {
+        return undefined;
+    }
+    if ('rawId' in item && typeof (item as { rawId?: unknown }).rawId === 'string') {
+        const trimmed = (item as { rawId: string }).rawId.trim();
+        if (trimmed) return trimmed;
+    }
+    if ('targetId' in item && typeof (item as { targetId?: unknown }).targetId === 'string') {
+        const trimmed = (item as { targetId: string }).targetId.trim();
+        if (trimmed) return trimmed;
+    }
+    if ('id' in item && typeof (item as { id?: unknown }).id === 'string') {
+        const trimmed = (item as { id: string }).id.split(':')[0].trim();
+        if (trimmed) return trimmed;
+    }
+    return undefined;
+}
+
+function extractWorkspaceDisplayName(item: unknown, fallbackId: string): string {
+    if (item && typeof item === 'object' && 'label' in item && typeof (item as { label?: unknown }).label === 'string') {
+        const label = (item as { label: string }).label.trim();
+        if (label) return label;
+    }
+    return fallbackId;
 }
 
 function isValidPeekLineCount(value: unknown): value is PeekLineCount {
@@ -360,10 +410,15 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
                 if (socketClient.isConnected) {
                     const snapshot = await socketClient.getSnapshot();
                     if (snapshot) {
-                        const parsedWorkspaces = parseSnapshotWorkspaces(snapshot, os.homedir());
+                        const parsedWorkspaces = partitionWorkspacesByFavorite(
+                            parseSnapshotWorkspaces(snapshot, os.homedir()),
+                            ws => Boolean(ctx.workspaceFavorites?.isFavorite(defaultSession, ws.id))
+                        );
                         parsedWorkspaces.forEach(ws => {
+                            const isFav = Boolean(ctx.workspaceFavorites?.isFavorite(defaultSession, ws.id));
+                            const wsIcon = isFav ? '$(star-full)' : '$(window)';
                             targetItems.push({
-                                label: `[${defaultSession}] $(window) ${l10n.t('Workspace: {0}', ws.label)}`,
+                                label: `[${defaultSession}] ${wsIcon} ${l10n.t('Workspace: {0}', ws.label)}`,
                                 description: ws.cwd ? ws.cwd : `ID: ${ws.id}`,
                                 targetId: ws.id,
                                 sessionName: defaultSession,
@@ -405,10 +460,15 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
                                 pending--;
                                 if (pending === 0) {
                                     const parsedPanes = parsePanes(rawPanes);
-                                    const parsedWs = parseWorkspaces(rawWs, parsedPanes, os.homedir());
+                                    const parsedWs = partitionWorkspacesByFavorite(
+                                        parseWorkspaces(rawWs, parsedPanes, os.homedir()),
+                                        ws => Boolean(ctx.workspaceFavorites?.isFavorite(sessionName, ws.id))
+                                    );
                                     parsedWs.forEach(ws => {
+                                        const isFav = Boolean(ctx.workspaceFavorites?.isFavorite(sessionName, ws.id));
+                                        const wsIcon = isFav ? '$(star-full)' : '$(window)';
                                         targetItems.push({
-                                            label: `[${sessionName}] $(window) ${l10n.t('Workspace: {0}', ws.label)}`,
+                                            label: `[${sessionName}] ${wsIcon} ${l10n.t('Workspace: {0}', ws.label)}`,
                                             description: ws.id,
                                             targetId: ws.id,
                                             sessionName,
@@ -454,6 +514,14 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
                             });
                         });
                     }));
+
+                    // Partition across all sessions after Promise.all completes so favorites always appear first
+                    const orderedTargetItems = partitionWorkspacesByFavorite(
+                        targetItems,
+                        item => !item.isAgent && Boolean(item.sessionName && ctx.workspaceFavorites?.isFavorite(item.sessionName, item.targetId))
+                    );
+                    targetItems.length = 0;
+                    targetItems.push(...orderedTargetItems);
                 }
 
                 targetItems.push({
@@ -599,13 +667,18 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         if (socketClient.isConnected) {
             const snapshot = await socketClient.getSnapshot();
             if (snapshot) {
-                const parsedWs = parseSnapshotWorkspaces(snapshot, os.homedir());
+                const parsedWs = partitionWorkspacesByFavorite(
+                    parseSnapshotWorkspaces(snapshot, os.homedir()),
+                    ws => Boolean(ctx.workspaceFavorites?.isFavorite(sessionName, ws.id))
+                );
                 const parsedAg = parseSnapshotAgents(snapshot, parsedWs);
                 const worktrees = await getWorktreesForCwds(parsedWs.map(w => w.cwd));
                 wsItems = parsedWs.map(ws => {
-                    const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAg, currentFolder);
+                    const isFav = Boolean(ctx.workspaceFavorites?.isFavorite(sessionName, ws.id));
+                    const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAg, currentFolder, isFav);
+                    const iconId = isFav ? 'star-full' : displayInfo.iconId;
                     return {
-                        label: `$(${displayInfo.iconId}) ${displayInfo.label}`,
+                        label: `$(${iconId}) ${displayInfo.label}`,
                         description: displayInfo.description,
                         detail: displayInfo.tooltip.split('\n')[0],
                         targetId: ws.id,
@@ -629,13 +702,18 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
                         pending--;
                         if (pending === 0) {
                             const parsedPanes = parsePanes(rawPanes);
-                            const parsedWs = parseWorkspaces(rawWs, parsedPanes, os.homedir());
+                            const parsedWs = partitionWorkspacesByFavorite(
+                                parseWorkspaces(rawWs, parsedPanes, os.homedir()),
+                                ws => Boolean(ctx.workspaceFavorites?.isFavorite(sName, ws.id))
+                            );
                             const parsedAg = parseAgents(rawAgents, parsedWs);
                             const worktrees = await getWorktreesForCwds(parsedWs.map(w => w.cwd));
                             parsedWs.forEach(ws => {
-                                const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAg, currentFolder);
+                                const isFav = Boolean(ctx.workspaceFavorites?.isFavorite(sName, ws.id));
+                                const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAg, currentFolder, isFav);
+                                const iconId = isFav ? 'star-full' : displayInfo.iconId;
                                 wsItems.push({
-                                    label: `[${sName}] $(${displayInfo.iconId}) ${displayInfo.label}`,
+                                    label: `[${sName}] $(${iconId}) ${displayInfo.label}`,
                                     description: displayInfo.description,
                                     detail: displayInfo.tooltip.split('\n')[0],
                                     targetId: ws.id,
@@ -660,6 +738,12 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
                     });
                 });
             }));
+
+            // Partition across all sessions after Promise.all completes so favorites always appear first
+            wsItems = partitionWorkspacesByFavorite(
+                wsItems,
+                item => Boolean(item.sessionName && ctx.workspaceFavorites?.isFavorite(item.sessionName, item.targetId))
+            );
         }
 
         if (wsItems.length === 0) {
@@ -1072,17 +1156,140 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         if (confirm !== closeBtn) return;
 
         await new Promise<void>((resolve) => {
-            execHerdr(['--session', sessionName, 'workspace', 'close', targetId], { skipAutoStart: true }, (error) => {
-                if (error) {
-                    vscode.window.showErrorMessage(l10n.t('Failed to close workspace: {0}', error.message));
+            execHerdr(['--session', sessionName, 'workspace', 'close', targetId], { skipAutoStart: true }, async (error) => {
+                try {
+                    if (error) {
+                        vscode.window.showErrorMessage(l10n.t('Failed to close workspace: {0}', error.message));
+                        return;
+                    }
+                    await ctx.workspaceFavorites?.removeWorkspace(sessionName, targetId);
+                    ctx.refreshAllProviders();
+                } finally {
                     resolve();
-                    return;
                 }
-                ctx.refreshAllProviders();
-                resolve();
             });
         });
     });
+
+    const applyWorkspaceFavoriteState = async (
+        itemOrId: HerdrWorkspaceTreeItem | { targetId?: string; label?: string } | string | undefined,
+        desiredState: boolean | 'toggle'
+    ): Promise<void> => {
+        const favoritesStore = ctx.workspaceFavorites;
+        if (!favoritesStore || hasRejectedWorkspaceContextValue(itemOrId)) {
+            return;
+        }
+        const sessionName = ctx.getActiveSidebarSession();
+        let targetId = extractWorkspaceTargetId(itemOrId);
+        let displayName = targetId ? extractWorkspaceDisplayName(itemOrId, targetId) : '';
+
+        if (!targetId && desiredState === 'toggle') {
+            type FavoritePickItem = vscode.QuickPickItem & { workspaceId: string; displayName: string };
+            let candidates: Array<{ id: string; label: string; description?: string; cwd?: string }> =
+                (ctx.workspaceProvider?.getCurrentItems() || []).map(ws => ({
+                    id: ws.rawId || (ws.id ? ws.id.split(':')[0] : ''),
+                    label: String(ws.label || ws.rawId || ''),
+                    description: typeof ws.description === 'string' ? ws.description : undefined,
+                    cwd: ws.cwd
+                })).filter(c => Boolean(c.id));
+
+            if (candidates.length === 0 && isWorkspaceTrusted(vscode)) {
+                const socketClient = ctx.getSocketClient();
+                if (socketClient?.isConnected) {
+                    const snapshot = await socketClient.getSnapshot().catch(() => null);
+                    if (sessionName !== ctx.getActiveSidebarSession()) {
+                        return;
+                    }
+                    if (snapshot) {
+                        candidates = parseSnapshotWorkspaces(snapshot, os.homedir()).map(ws => ({
+                            id: ws.id,
+                            label: ws.label,
+                            description: ws.cwd || `ID: ${ws.id}`,
+                            cwd: ws.cwd
+                        }));
+                    }
+                }
+            }
+
+            if (candidates.length === 0) {
+                vscode.window.showInformationMessage(l10n.t('No Herdr workspaces found.'));
+                return;
+            }
+
+            const orderedCandidates = partitionWorkspacesByFavorite(
+                candidates,
+                c => favoritesStore.isFavorite(sessionName, c.id)
+            );
+            const picks: FavoritePickItem[] = orderedCandidates.map(c => {
+                const isFav = favoritesStore.isFavorite(sessionName, c.id);
+                return {
+                    label: `${isFav ? '$(star-full)' : '$(star-empty)'} ${c.label}`,
+                    description: isFav
+                        ? (c.description ? `${l10n.t('Favorite')} • ${c.description}` : l10n.t('Favorite'))
+                        : c.description,
+                    detail: c.cwd,
+                    workspaceId: c.id,
+                    displayName: c.label
+                };
+            });
+
+            const picked = await vscode.window.showQuickPick(picks, {
+                title: l10n.t('Toggle Favorite Workspace'),
+                placeHolder: l10n.t('Select a workspace to star or unstar')
+            });
+            if (!picked || sessionName !== ctx.getActiveSidebarSession()) {
+                return;
+            }
+            targetId = picked.workspaceId;
+            displayName = picked.displayName;
+        }
+
+        if (!targetId) {
+            return;
+        }
+
+        const nextFavorite = desiredState === 'toggle'
+            ? !favoritesStore.isFavorite(sessionName, targetId)
+            : desiredState;
+        const changed = await favoritesStore.setFavorite(sessionName, targetId, nextFavorite);
+        if (!changed) {
+            return;
+        }
+
+        ctx.workspaceProvider?.refresh({ maxAgeMs: 2000 });
+        ctx.agentProvider?.refresh({ maxAgeMs: 2000 });
+
+        if (typeof vscode.window.setStatusBarMessage === 'function') {
+            const labelText = displayName || targetId;
+            vscode.window.setStatusBarMessage(
+                nextFavorite
+                    ? l10n.t('Added "{0}" to favorites', labelText)
+                    : l10n.t('Removed "{0}" from favorites', labelText),
+                3000
+            );
+        }
+    };
+
+    const favoriteWorkspaceDisposable = vscode.commands.registerCommand(
+        'herdr-collie.favoriteWorkspace',
+        async (item?: HerdrWorkspaceTreeItem | { targetId?: string; label?: string } | string) => {
+            await applyWorkspaceFavoriteState(item, true);
+        }
+    );
+
+    const unfavoriteWorkspaceDisposable = vscode.commands.registerCommand(
+        'herdr-collie.unfavoriteWorkspace',
+        async (item?: HerdrWorkspaceTreeItem | { targetId?: string; label?: string } | string) => {
+            await applyWorkspaceFavoriteState(item, false);
+        }
+    );
+
+    const toggleFavoriteWorkspaceDisposable = vscode.commands.registerCommand(
+        'herdr-collie.toggleFavoriteWorkspace',
+        async (item?: HerdrWorkspaceTreeItem | { targetId?: string; label?: string } | string) => {
+            await applyWorkspaceFavoriteState(item, 'toggle');
+        }
+    );
 
     const openWorkspaceInNewWindowDisposable = vscode.commands.registerCommand('herdr-collie.openWorkspaceInNewWindow', async (item?: HerdrWorkspaceTreeItem) => {
         let targetPath = item?.cwd;
@@ -1097,14 +1304,20 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
             if (socketClient.isConnected) {
                 const snapshot = await socketClient.getSnapshot();
                 if (snapshot) {
-                    const parsedWs = parseSnapshotWorkspaces(snapshot, os.homedir());
+                    const sessionName = ctx.getActiveSidebarSession();
+                    const parsedWs = partitionWorkspacesByFavorite(
+                        parseSnapshotWorkspaces(snapshot, os.homedir()),
+                        ws => Boolean(ctx.workspaceFavorites?.isFavorite(sessionName, ws.id))
+                    );
                     const parsedAg = parseSnapshotAgents(snapshot, parsedWs);
                     const worktrees = await getWorktreesForCwds(parsedWs.map(w => w.cwd));
                     for (const ws of parsedWs) {
                         if (!ws.cwd) continue;
-                        const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAg, currentFolder);
+                        const isFav = Boolean(ctx.workspaceFavorites?.isFavorite(sessionName, ws.id));
+                        const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAg, currentFolder, isFav);
+                        const iconId = isFav ? 'star-full' : displayInfo.iconId;
                         candidates.push({
-                            label: `$(${displayInfo.iconId}) ${displayInfo.label}`,
+                            label: `$(${iconId}) ${displayInfo.label}`,
                             description: displayInfo.description,
                             detail: ws.cwd,
                             cwd: ws.cwd
@@ -1609,6 +1822,9 @@ export function registerSessionCommands(context: vscode.ExtensionContext, ctx: C
         createWorkspaceDisposable,
         renameWorkspaceDisposable,
         closeWorkspaceDisposable,
+        favoriteWorkspaceDisposable,
+        unfavoriteWorkspaceDisposable,
+        toggleFavoriteWorkspaceDisposable,
         openWorkspaceInNewWindowDisposable,
         focusTabDisposable,
         createTabDisposable,

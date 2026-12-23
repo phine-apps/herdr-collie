@@ -23,7 +23,8 @@ export class HerdrWorkspaceTreeItem extends vscode.TreeItem {
         public readonly isCurrentFolder?: boolean,
         public readonly workspaceId?: string,
         statusSignature?: string,
-        tabs?: any[]
+        tabs?: any[],
+        public readonly isFavorite: boolean = false
     ) {
         super(label, collapsibleState);
         this.rawId = rawId;
@@ -31,8 +32,9 @@ export class HerdrWorkspaceTreeItem extends vscode.TreeItem {
         this.tabs = tabs;
         // Include status signature in TreeItem.id so VS Code re-renders dynamic status changes
         this.id = statusSignature ? `${rawId}:${statusSignature}` : rawId;
+        const baseLabel = branchName ? `${label} (${branchName})` : label;
         (this as any).accessibilityInformation = {
-            label: branchName ? `${label} (${branchName})` : label
+            label: isFavorite ? `${l10n.t('Favorite')}, ${baseLabel}` : baseLabel
         };
     }
 }
@@ -119,18 +121,52 @@ export class WorkspaceDragAndDropController implements vscode.TreeDragAndDropCon
             return;
         }
 
-        const sourceIds = validSourceItems.map(s => s.rawId || (s.id ? s.id.split(':')[0] : ''));
+        const resolveWorkspaceId = (item: HerdrWorkspaceTreeItem): string =>
+            item.rawId || (item.id ? item.id.split(':')[0] : '');
 
-        // If target is undefined, user dropped on empty space below the list -> move to the end
+        // Resolve canonical items from currentItems so favorite flags reflect latest state,
+        // deduplicating by resolved workspace ID while preserving first-seen order
+        const seenSourceIds = new Set<string>();
+        const canonicalSources: HerdrWorkspaceTreeItem[] = [];
+        for (const s of validSourceItems) {
+            const canonical = currentItems.find(i => (i.rawId || i.id) === (s.rawId || s.id));
+            if (!canonical) {
+                continue;
+            }
+            const resolvedId = resolveWorkspaceId(canonical);
+            if (!resolvedId || seenSourceIds.has(resolvedId)) {
+                continue;
+            }
+            seenSourceIds.add(resolvedId);
+            canonicalSources.push(canonical);
+        }
+        if (canonicalSources.length === 0) {
+            return;
+        }
+
+        // Reject mixed favorite/non-favorite multi-select drags to preserve group invariants
+        const sourceIsFavorite = Boolean(canonicalSources[0].isFavorite);
+        if (canonicalSources.some(s => Boolean(s.isFavorite) !== sourceIsFavorite)) {
+            return;
+        }
+
+        const groupItems = currentItems.filter(i => Boolean(i.isFavorite) === sourceIsFavorite);
+        const sourceIds = canonicalSources.map(resolveWorkspaceId);
+
+        // If target is undefined, user dropped on empty space below the list -> move to end of same group
         if (!target) {
+            // Do not allow dragging favorites past non-favorites by dropping on empty space below the list
+            if (sourceIsFavorite && groupItems.length < currentItems.length) {
+                return;
+            }
             const sourceIdSet = new Set(sourceIds);
-            const trailingSlice = currentItems.slice(currentItems.length - sourceIdSet.size);
+            const trailingSlice = groupItems.slice(groupItems.length - sourceIdSet.size);
             const alreadyAtEnd = trailingSlice.length === sourceIdSet.size && trailingSlice.every(item => {
                 const itemRawId = item.rawId || (item.id ? item.id.split(':')[0] : '');
                 return sourceIdSet.has(itemRawId);
             });
             if (alreadyAtEnd) {
-                // Already at the end
+                // Already at the end of its group
                 return;
             }
             await this.executeMove(sourceIds, null);
@@ -144,21 +180,31 @@ export class WorkspaceDragAndDropController implements vscode.TreeDragAndDropCon
             return;
         }
 
-        const targetIndex = currentItems.findIndex(i => (i.rawId || i.id) === (target.rawId || target.id));
-        if (targetIndex === -1) {
+        const canonicalTarget = currentItems.find(i => (i.rawId || i.id) === (target.rawId || target.id));
+        if (!canonicalTarget) {
             return;
         }
 
-        const sourceIndices = validSourceItems.map(s => currentItems.findIndex(i => (i.rawId || i.id) === (s.rawId || s.id)));
-        const isDownward = Math.min(...sourceIndices) < targetIndex;
+        // Prevent cross-group drops between favorites and non-favorites
+        if (Boolean(canonicalTarget.isFavorite) !== sourceIsFavorite) {
+            return;
+        }
+
+        const targetGroupIndex = groupItems.findIndex(i => (i.rawId || i.id) === (canonicalTarget.rawId || canonicalTarget.id));
+        if (targetGroupIndex === -1) {
+            return;
+        }
+
+        const sourceGroupIndices = canonicalSources.map(s => groupItems.findIndex(i => (i.rawId || i.id) === (s.rawId || s.id)));
+        const isDownward = Math.min(...sourceGroupIndices) < targetGroupIndex;
 
         let beforeWorkspaceId: string | null = null;
 
         if (isDownward) {
-            // Dragged downwards: place after target, which means before the next non-source item
+            // Dragged downwards: place after target within the same group (before the next non-source item in group)
             let nextNonSourceItem: HerdrWorkspaceTreeItem | undefined;
-            for (let i = targetIndex + 1; i < currentItems.length; i++) {
-                const item = currentItems[i];
+            for (let i = targetGroupIndex + 1; i < groupItems.length; i++) {
+                const item = groupItems[i];
                 if (!item) continue;
                 const nextRawId = item.rawId || (item.id ? item.id.split(':')[0] : '');
                 if (!sourceIds.includes(nextRawId)) {

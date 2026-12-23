@@ -11,6 +11,8 @@ import { WorkspaceHUD } from '../../workspaceHUD';
 import { HerdrSocketClient } from '../../socketClient';
 import { ParsedAgent } from '../../parsers';
 import { HerdrWorkspaceTreeItem } from '../../workspaceDragAndDrop';
+import { WorkspaceFavoritesStore } from '../../workspaceFavorites';
+import { invalidateWorktreeCache } from '../../gitContext';
 
 describe('sidebarProviders Unit Tests', () => {
     beforeEach(() => {
@@ -568,6 +570,155 @@ describe('sidebarProviders Unit Tests', () => {
                 expect(String(noMatch[0].label)).to.include('very-long-nonexistent-filter-qu…');
                 expect(String(noMatch[0].label)).to.not.include(longQuery);
             } finally {
+                agentProvider.dispose();
+            }
+        });
+
+        it('pins favorite workspaces to top, toggles circle-to-star status SVG icons, sets favorite contextValue, and prioritizes grouped agents', async () => {
+            const fakeSocket = {
+                isConnected: true,
+                getSnapshot: async () => ({
+                    workspaces: [
+                        { id: 'w1', label: 'alpha', cwd: '/tmp/alpha', focused: false },
+                        { id: 'w2', label: 'beta', cwd: '/tmp/beta', focused: false },
+                        { id: 'w3', label: 'gamma', cwd: '/tmp/gamma', focused: false }
+                    ],
+                    panes: [],
+                    agents: [
+                        { pane_id: 'w1:p1', workspace_id: 'w1', name: 'claude', agent_status: 'working' },
+                        { pane_id: 'w3:p1', workspace_id: 'w3', name: 'codex', agent_status: 'idle' }
+                    ]
+                })
+            } as unknown as HerdrSocketClient;
+
+            const favoritesStore = new WorkspaceFavoritesStore();
+            await favoritesStore.setFavorite('vscode', 'w3', true);
+            await favoritesStore.setFavorite('vscode', 'w2', true);
+
+            const wsProvider = new HerdrWorkspaceProvider('workspaces', fakeSocket, () => 'vscode', undefined, undefined, favoritesStore);
+            const agentProvider = new HerdrWorkspaceProvider('agents', fakeSocket, () => 'vscode', undefined, undefined, favoritesStore);
+
+            try {
+                const wsItems = await wsProvider.getChildren() as HerdrWorkspaceTreeItem[];
+                // Favorite w2 and w3 come first, preserving relative Herdr order (w2 before w3), followed by w1
+                expect(wsItems.map(i => i.rawId)).to.deep.equal(['w2', 'w3', 'w1']);
+                expect(wsItems[0].isFavorite).to.be.true;
+                expect(wsItems[0].contextValue).to.equal('favoriteWorkspace');
+                expect(String((wsItems[0].iconPath as any)?.fsPath || wsItems[0].iconPath)).to.include('status-star-none.svg');
+
+                expect(wsItems[1].isFavorite).to.be.true;
+                expect(wsItems[1].contextValue).to.equal('favoriteWorkspace');
+                expect(String((wsItems[1].iconPath as any)?.fsPath || wsItems[1].iconPath)).to.include('status-star-yellow.svg');
+
+                expect(wsItems[2].isFavorite).to.be.false;
+                expect(wsItems[2].contextValue).to.equal('workspace');
+                expect(String((wsItems[2].iconPath as any)?.fsPath || wsItems[2].iconPath)).to.include('status-green.svg');
+
+                // Filter by 'favorite' matches only starred workspaces
+                wsProvider.setFilterQuery('favorite');
+                const favFiltered = await wsProvider.getChildren() as HerdrWorkspaceTreeItem[];
+                expect(favFiltered.map(i => i.rawId)).to.deep.equal(['w2', 'w3']);
+                wsProvider.clearFilter();
+
+                // Grouped agents prioritize favorite workspace w3 ('gamma') over non-favorite w1 ('alpha')
+                agentProvider.setSortOrder('grouped');
+                const groupedAgents = await agentProvider.getChildren() as HerdrWorkspaceTreeItem[];
+                expect(groupedAgents.map(i => i.rawId)).to.deep.equal(['w3:p1', 'w1:p1']);
+            } finally {
+                wsProvider.dispose();
+                agentProvider.dispose();
+            }
+        });
+
+        it('applies favorite ordering, favoriteWorktreeWorkspace contextValue, star icons, and grouped agent ordering in CLI fallback mode', async () => {
+            const origExecFile = cp.execFile;
+            const mainPath = '/tmp/collie-cli-fav-main';
+            const wtPath = '/tmp/collie-cli-fav-wt';
+
+            invalidateWorktreeCache();
+            (cp as any).execFile = (file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                if (file === 'git' && args.includes('--show-toplevel')) {
+                    callback?.(null, `${mainPath}\n`, '');
+                    return {} as any;
+                }
+                if (file === 'git' && args.includes('worktree')) {
+                    const porcelain = [
+                        `worktree ${mainPath}`,
+                        'HEAD 1111111',
+                        'branch refs/heads/main',
+                        '',
+                        `worktree ${wtPath}`,
+                        'HEAD 2222222',
+                        'branch refs/heads/feat/star'
+                    ].join('\n');
+                    callback?.(null, porcelain, '');
+                    return {} as any;
+                }
+                if (file === 'herdr') {
+                    if (args.includes('workspace')) {
+                        callback?.(null, JSON.stringify({
+                            workspaces: [
+                                { workspace_id: 'w-main', label: 'alpha-main', cwd: mainPath },
+                                { workspace_id: 'w-wt', label: 'zeta-wt', cwd: wtPath }
+                            ]
+                        }), '');
+                        return {} as any;
+                    }
+                    if (args.includes('pane')) {
+                        callback?.(null, JSON.stringify({
+                            panes: [
+                                { pane_id: 'w-main:p1', workspace_id: 'w-main', cwd: mainPath },
+                                { pane_id: 'w-wt:p1', workspace_id: 'w-wt', cwd: wtPath }
+                            ]
+                        }), '');
+                        return {} as any;
+                    }
+                    if (args.includes('agent')) {
+                        callback?.(null, JSON.stringify({
+                            agents: [
+                                { pane_id: 'w-main:p1', workspace_id: 'w-main', name: 'claude', agent_status: 'working' },
+                                { pane_id: 'w-wt:p1', workspace_id: 'w-wt', name: 'codex', agent_status: 'working' }
+                            ]
+                        }), '');
+                        return {} as any;
+                    }
+                    if (args.includes('tab')) {
+                        callback?.(null, JSON.stringify({ tabs: [] }), '');
+                        return {} as any;
+                    }
+                }
+                callback?.(null, '', '');
+                return {} as any;
+            };
+
+            const disconnectedSocket = {
+                isConnected: false,
+                getSnapshot: async () => null
+            } as unknown as HerdrSocketClient;
+
+            const favoritesStore = new WorkspaceFavoritesStore();
+            await favoritesStore.setFavorite('vscode', 'w-wt', true);
+
+            const wsProvider = new HerdrWorkspaceProvider('workspaces', disconnectedSocket, () => 'vscode', undefined, undefined, favoritesStore);
+            const agentProvider = new HerdrWorkspaceProvider('agents', disconnectedSocket, () => 'vscode', undefined, undefined, favoritesStore);
+
+            try {
+                const wsItems = await wsProvider.getChildren() as HerdrWorkspaceTreeItem[];
+                expect(wsItems.map(i => i.rawId)).to.deep.equal(['w-wt', 'w-main']);
+                expect(wsItems[0].isFavorite).to.be.true;
+                expect(wsItems[0].contextValue).to.equal('favoriteWorktreeWorkspace');
+                expect(String((wsItems[0].iconPath as any)?.fsPath || wsItems[0].iconPath)).to.include('status-star-green.svg');
+                expect(wsItems[1].isFavorite).to.be.false;
+                expect(wsItems[1].contextValue).to.equal('workspace');
+
+                agentProvider.setSortOrder('grouped');
+                const groupedAgents = await agentProvider.getChildren() as HerdrWorkspaceTreeItem[];
+                expect(groupedAgents.map(i => i.rawId)).to.deep.equal(['w-wt:p1', 'w-main:p1']);
+            } finally {
+                (cp as any).execFile = origExecFile;
+                invalidateWorktreeCache();
+                wsProvider.dispose();
                 agentProvider.dispose();
             }
         });
