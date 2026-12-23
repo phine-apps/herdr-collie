@@ -262,9 +262,15 @@ export function registerWorktreeCommands(context: vscode.ExtensionContext, ctx: 
             if (targetId && isSafeCliTargetId(targetId)) {
                 const closeTargetId = targetId;
                 await new Promise<void>((resolve) => {
-                    execHerdr(['--session', sessionName, 'workspace', 'close', closeTargetId], { skipAutoStart: true }, () => {
-                        ctx.refreshAllProviders();
-                        resolve();
+                    execHerdr(['--session', sessionName, 'workspace', 'close', closeTargetId], { skipAutoStart: true }, async (err) => {
+                        try {
+                            if (!err) {
+                                await ctx.workspaceFavorites?.removeWorkspace(sessionName, closeTargetId);
+                            }
+                            ctx.refreshAllProviders();
+                        } finally {
+                            resolve();
+                        }
                     });
                 });
             }
@@ -286,11 +292,16 @@ export function registerWorktreeCommands(context: vscode.ExtensionContext, ctx: 
             const resolvedCloseId = targetId;
             if (resolvedCloseId && isSafeCliTargetId(resolvedCloseId)) {
                 await new Promise<void>((resolve) => {
-                    execHerdr(['--session', sessionName, 'workspace', 'close', resolvedCloseId], { skipAutoStart: true }, (err) => {
-                        if (err) {
-                            console.warn('[herdr-collie] Failed to close Herdr workspace before removing worktree:', err);
+                    execHerdr(['--session', sessionName, 'workspace', 'close', resolvedCloseId], { skipAutoStart: true }, async (err) => {
+                        try {
+                            if (err) {
+                                console.warn('[herdr-collie] Failed to close Herdr workspace before removing worktree:', err);
+                            } else {
+                                await ctx.workspaceFavorites?.removeWorkspace(sessionName, resolvedCloseId);
+                            }
+                        } finally {
+                            resolve();
                         }
-                        resolve();
                     });
                 });
             }

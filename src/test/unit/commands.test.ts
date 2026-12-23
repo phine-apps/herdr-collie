@@ -10,6 +10,7 @@ import * as path from 'path';
 import cp = require('child_process');
 import { mockState, mockVscode, resetMockState, MockUri } from '../helpers/mockVscode';
 import { registerWorktreeCommands } from '../../commands/worktreeCommands';
+import { WorkspaceFavoritesStore } from '../../workspaceFavorites';
 import { registerContextCommands } from '../../commands/contextCommands';
 import { registerReviewCommands } from '../../commands/reviewCommands';
 import { registerSessionCommands } from '../../commands/sessionCommands';
@@ -2151,5 +2152,211 @@ describe('Command Handler Unit & Multi-Root Tests', () => {
         events.push('resolved');
         expect(events).to.deep.equal(['herdr:workspace:close', 'resolved']);
         expect(refreshCount).to.equal(6);
+    });
+
+    it('supports favoriteWorkspace, unfavoriteWorkspace, toggleFavoriteWorkspace QuickPick, selectWorkspace ordering, and closeWorkspace cleanup', async () => {
+        const favoritesStore = new WorkspaceFavoritesStore();
+        let wsRefreshCalls = 0;
+        let agentRefreshCalls = 0;
+        const quickPickCaptured: any[][] = [];
+
+        const origShowQuickPick = mockVscode.window.showQuickPick;
+        (mockVscode.window as any).showQuickPick = async (items: any[]) => {
+            quickPickCaptured.push(items);
+            return items[0];
+        };
+
+        const realExecFile = cp.execFile;
+        (cp as any).execFile = (file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+            if (file === 'herdr') {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                callback?.(null, '', '');
+                return {} as any;
+            }
+            return (realExecFile as any)(file, args, optionsOrCb, cb);
+        };
+
+        const fakeContext = { subscriptions: [] } as any;
+        const mockSocket: any = {
+            isConnected: true,
+            getSnapshot: async () => ({
+                workspaces: [
+                    { workspace_id: 'ws-1', label: 'alpha' },
+                    { workspace_id: 'ws-2', label: 'beta' }
+                ],
+                panes: [
+                    { pane_id: 'p1', workspace_id: 'ws-1', cwd: '/tmp/alpha' },
+                    { pane_id: 'p2', workspace_id: 'ws-2', cwd: '/tmp/beta' }
+                ],
+                agents: []
+            })
+        };
+        const currentWsItems: any[] = [
+            { rawId: 'ws-1', label: 'alpha', cwd: '/tmp/alpha' },
+            { rawId: 'ws-2', label: 'beta', cwd: '/tmp/beta' }
+        ];
+        const cmdCtx = createMockCommandContext({
+            getSocketClient: () => mockSocket,
+            workspaceFavorites: favoritesStore,
+            workspaceProvider: {
+                getCurrentItems: () => currentWsItems,
+                refresh: () => { wsRefreshCalls++; }
+            } as any,
+            agentProvider: {
+                refresh: () => { agentRefreshCalls++; }
+            } as any
+        });
+        registerSessionCommands(fakeContext, cmdCtx);
+
+        try {
+            // 1. Star ws-2 directly
+            await registeredHandlers.get('herdr-collie.favoriteWorkspace')!({ rawId: 'ws-2', label: 'beta' });
+            expect(favoritesStore.isFavorite('vscode', 'ws-2')).to.be.true;
+            expect(wsRefreshCalls).to.equal(1);
+            expect(agentRefreshCalls).to.equal(1);
+
+            // 2. selectWorkspace QuickPick puts favorite ws-2 first with $(star-full)
+            await registeredHandlers.get('herdr-collie.selectWorkspace')!();
+            expect(quickPickCaptured).to.have.lengthOf(1);
+            expect(quickPickCaptured[0].map((i: any) => i.targetId)).to.deep.equal(['ws-2', 'ws-1']);
+            expect(quickPickCaptured[0][0].label).to.include('$(star-full)');
+
+            // 3. toggleFavoriteWorkspace without args opens QuickPick with ws-2 first and toggles it off
+            await registeredHandlers.get('herdr-collie.toggleFavoriteWorkspace')!();
+            expect(quickPickCaptured).to.have.lengthOf(2);
+            expect(quickPickCaptured[1][0].workspaceId).to.equal('ws-2');
+            expect(favoritesStore.isFavorite('vscode', 'ws-2')).to.be.false;
+
+            // 4. Star ws-1, then closeWorkspace cleans up favorite entry
+            await registeredHandlers.get('herdr-collie.favoriteWorkspace')!({ rawId: 'ws-1', label: 'alpha' });
+            expect(favoritesStore.isFavorite('vscode', 'ws-1')).to.be.true;
+            mockState.warningMessageResponse = 'Close Workspace';
+            await registeredHandlers.get('herdr-collie.closeWorkspace')!({ rawId: 'ws-1', label: 'alpha' });
+            expect(favoritesStore.isFavorite('vscode', 'ws-1')).to.be.false;
+
+            // 5. unfavoriteWorkspace is idempotent
+            await registeredHandlers.get('herdr-collie.unfavoriteWorkspace')!({ rawId: 'ws-1', label: 'alpha' });
+            expect(favoritesStore.isFavorite('vscode', 'ws-1')).to.be.false;
+        } finally {
+            (mockVscode.window as any).showQuickPick = origShowQuickPick;
+            (cp as any).execFile = realExecFile;
+        }
+    });
+
+    it('guards session switches during toggleFavoriteWorkspace QuickPick, suppresses no-op/cap false toasts, keeps multi-session CLI selectWorkspace favorites first, and cleans favorites on removeWorktree', async () => {
+        const nonWorktreeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collie-fav-nonwt-'));
+        tempDirs.push(nonWorktreeDir);
+        const mainRepoDir = await createTempGitRepo('main');
+
+        let activeSession = 'vscode';
+        const favoritesStore = new WorkspaceFavoritesStore();
+        await favoritesStore.setFavorite('work', 'w-work-fav', true);
+        await favoritesStore.setFavorite('vscode', 'ws-nonwt', true);
+
+        const statusMessages: string[] = [];
+        let wsRefreshCalls = 0;
+        let quickPickCalls = 0;
+        const capturedSelectItems: any[] = [];
+        const acknowledgedIds: string[] = [];
+
+        const origShowQuickPick = mockVscode.window.showQuickPick;
+        const origSetStatusBarMessage = (mockVscode.window as any).setStatusBarMessage;
+        (mockVscode.window as any).setStatusBarMessage = (msg: string) => {
+            statusMessages.push(msg);
+            return { dispose: () => {} };
+        };
+        (mockVscode.window as any).showQuickPick = async (items: any[]) => {
+            quickPickCalls++;
+            if (quickPickCalls === 1) {
+                // Simulate active session switching while toggleFavoriteWorkspace QuickPick is open
+                activeSession = 'work';
+                return items[0];
+            }
+            capturedSelectItems.push(...items);
+            return undefined;
+        };
+
+        const realExecFile = cp.execFile;
+        (cp as any).execFile = (file: string, args: string[], optionsOrCb?: any, cb?: any) => {
+            if (file === 'herdr') {
+                const callback = typeof optionsOrCb === 'function' ? optionsOrCb : cb;
+                if (args[0] === 'session' && args[1] === 'list') {
+                    callback?.(null, JSON.stringify({ sessions: [{ name: 'default', running: true }, { name: 'work', running: true }] }), '');
+                    return {} as any;
+                }
+                const session = args[1];
+                if (args[2] === 'workspace' && args[3] === 'list') {
+                    // Delay 'work' (which has a favorite) so 'default' (no favorites) completes first
+                    const delay = session === 'work' ? 25 : 0;
+                    const payload = session === 'work'
+                        ? { workspaces: [{ workspace_id: 'w-work-fav', label: 'work-fav' }, { workspace_id: 'w-work-reg', label: 'work-reg' }] }
+                        : { workspaces: [{ workspace_id: 'w-def-1', label: 'def-1' }] };
+                    setTimeout(() => callback?.(null, JSON.stringify(payload), ''), delay);
+                    return {} as any;
+                }
+                if (args[2] === 'pane' || args[2] === 'agent') {
+                    callback?.(null, JSON.stringify({ panes: [], agents: [] }), '');
+                    return {} as any;
+                }
+                callback?.(null, '', '');
+                return {} as any;
+            }
+            return (realExecFile as any)(file, args, optionsOrCb, cb);
+        };
+
+        const fakeContext = { subscriptions: [] } as any;
+        const cmdCtx = createMockCommandContext({
+            getActiveSidebarSession: () => activeSession,
+            getSocketClient: () => ({ isConnected: false }) as any,
+            resolveMainRepoRoot: async () => mainRepoDir,
+            workspaceFavorites: favoritesStore,
+            workspaceProvider: {
+                getCurrentItems: () => [{ rawId: 'ws-a', label: 'alpha', cwd: '/tmp/alpha' }],
+                refresh: () => { wsRefreshCalls++; }
+            } as any,
+            agentProvider: { refresh: () => {} } as any,
+            agentHUD: {
+                acknowledgeAgent: (id: string) => { acknowledgedIds.push(id); },
+                getUnacknowledgedAgents: () => []
+            } as any
+        });
+        registerSessionCommands(fakeContext, cmdCtx);
+        registerWorktreeCommands(fakeContext, cmdCtx);
+
+        try {
+            // 1. Session switch during QuickPick aborts without mutating favorites or emitting toast
+            await registeredHandlers.get('herdr-collie.toggleFavoriteWorkspace')!();
+            expect(favoritesStore.isFavorite('vscode', 'ws-a')).to.be.false;
+            expect(favoritesStore.isFavorite('work', 'ws-a')).to.be.false;
+            expect(wsRefreshCalls).to.equal(0);
+            expect(statusMessages).to.be.empty;
+
+            // 2. No-op favoriteWorkspace on already-favorited item suppresses redundant refresh & toast
+            await registeredHandlers.get('herdr-collie.favoriteWorkspace')!({ rawId: 'w-work-fav', label: 'work-fav' });
+            expect(wsRefreshCalls).to.equal(0);
+            expect(statusMessages).to.be.empty;
+
+            // 3. Multi-session CLI fallback selectWorkspace still places favorite 'w-work-fav' first even when its session finishes later
+            await registeredHandlers.get('herdr-collie.selectWorkspace')!();
+            expect(capturedSelectItems.map(i => i.targetId)).to.deep.equal(['w-work-fav', 'w-def-1', 'w-work-reg']);
+
+            // 4. extractAgentTargetId must not truncate compound pane IDs via id.split(':')
+            await registeredHandlers.get('herdr-collie.acknowledgeAgent')!({ id: 'w1:p1' });
+            expect(acknowledgedIds).to.be.empty;
+
+            // 5. removeWorktree non-worktree close branch cleans up favorite entry
+            activeSession = 'vscode';
+            mockState.warningMessageResponse = 'Close Workspace';
+            await registeredHandlers.get('herdr-collie.removeWorktree')!({
+                cwd: nonWorktreeDir,
+                rawId: 'ws-nonwt',
+                label: 'NonWorktree'
+            });
+            expect(favoritesStore.isFavorite('vscode', 'ws-nonwt')).to.be.false;
+        } finally {
+            (mockVscode.window as any).showQuickPick = origShowQuickPick;
+            (mockVscode.window as any).setStatusBarMessage = origSetStatusBarMessage;
+            (cp as any).execFile = realExecFile;
+        }
     });
 });

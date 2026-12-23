@@ -118,6 +118,21 @@
         "icon": "$(trash)"
       },
       {
+        "command": "herdr-collie.favoriteWorkspace",
+        "title": "%command.favoriteWorkspace%",
+        "icon": "$(star-empty)"
+      },
+      {
+        "command": "herdr-collie.unfavoriteWorkspace",
+        "title": "%command.unfavoriteWorkspace%",
+        "icon": "$(star-full)"
+      },
+      {
+        "command": "herdr-collie.toggleFavoriteWorkspace",
+        "title": "%command.toggleFavoriteWorkspace%",
+        "icon": "$(star-full)"
+      },
+      {
         "command": "herdr-collie.openWorkspaceInNewWindow",
         "title": "%command.openWorkspaceInNewWindow%",
         "icon": "$(link-external)"
@@ -459,6 +474,17 @@
         {
           "command": "herdr-collie.closeWorkspace",
           "when": "false"
+        },
+        {
+          "command": "herdr-collie.favoriteWorkspace",
+          "when": "false"
+        },
+        {
+          "command": "herdr-collie.unfavoriteWorkspace",
+          "when": "false"
+        },
+        {
+          "command": "herdr-collie.toggleFavoriteWorkspace"
         },
         {
           "command": "herdr-collie.sendContext",
@@ -808,43 +834,63 @@
           "group": "inline@1"
         },
         {
+          "command": "herdr-collie.favoriteWorkspace",
+          "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == worktreeWorkspace)",
+          "group": "inline@-1"
+        },
+        {
+          "command": "herdr-collie.unfavoriteWorkspace",
+          "when": "view == herdr-collie.workspaces && (viewItem == favoriteWorkspace || viewItem == favoriteWorktreeWorkspace)",
+          "group": "inline@-1"
+        },
+        {
+          "command": "herdr-collie.favoriteWorkspace",
+          "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == worktreeWorkspace)",
+          "group": "0_favorite@1"
+        },
+        {
+          "command": "herdr-collie.unfavoriteWorkspace",
+          "when": "view == herdr-collie.workspaces && (viewItem == favoriteWorkspace || viewItem == favoriteWorktreeWorkspace)",
+          "group": "0_favorite@1"
+        },
+        {
           "command": "herdr-collie.reviewWorktree",
-          "when": "view == herdr-collie.workspaces && viewItem == worktreeWorkspace",
+          "when": "view == herdr-collie.workspaces && (viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
           "group": "inline@0"
         },
         {
           "command": "herdr-collie.createPullRequestFromWorktree",
-          "when": "view == herdr-collie.workspaces && viewItem == worktreeWorkspace",
+          "when": "view == herdr-collie.workspaces && (viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
           "group": "inline@1"
         },
         {
           "command": "herdr-collie.mergeWorktree",
-          "when": "view == herdr-collie.workspaces && viewItem == worktreeWorkspace",
+          "when": "view == herdr-collie.workspaces && (viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
           "group": "inline@2"
         },
         {
           "command": "herdr-collie.removeWorktree",
-          "when": "view == herdr-collie.workspaces && viewItem == worktreeWorkspace",
+          "when": "view == herdr-collie.workspaces && (viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
           "group": "inline@3"
         },
         {
           "command": "herdr-collie.renameWorkspace",
-          "when": "view == herdr-collie.workspaces && viewItem == workspace",
+          "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == favoriteWorkspace)",
           "group": "inline@1"
         },
         {
           "command": "herdr-collie.closeWorkspace",
-          "when": "view == herdr-collie.workspaces && viewItem == workspace",
+          "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == favoriteWorkspace)",
           "group": "inline@2"
         },
         {
           "command": "herdr-collie.openWorkspaceInNewWindow",
-          "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == worktreeWorkspace)",
+          "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == favoriteWorkspace || viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
           "group": "inline@0"
         },
         {
           "command": "herdr-collie.createTab",
-          "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == worktreeWorkspace)",
+          "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == favoriteWorkspace || viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
           "group": "inline@0"
         },
         {

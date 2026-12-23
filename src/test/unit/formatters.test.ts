@@ -1560,6 +1560,94 @@ describe('formatters Unit Tests', () => {
             expect(isRelativePathWithinRoot('/abs/outside.ts')).to.be.false;
         });
     });
+
+    describe('Favorite workspace icons, display & agent sorting', () => {
+        it('maps all rolled-up statuses to star SVGs when isFavorite is true while keeping circle SVGs when false', () => {
+            expect(getWorkspaceStatusIconFile('🔴', true)).to.equal('status-star-red.svg');
+            expect(getWorkspaceStatusIconFile('❌', true)).to.equal('status-star-red.svg');
+            expect(getWorkspaceStatusIconFile('✅', true)).to.equal('status-star-blue.svg');
+            expect(getWorkspaceStatusIconFile('🟡', true)).to.equal('status-star-yellow.svg');
+            expect(getWorkspaceStatusIconFile('🟢', true)).to.equal('status-star-green.svg');
+            expect(getWorkspaceStatusIconFile('⚪', true)).to.equal('status-star-gray.svg');
+            expect(getWorkspaceStatusIconFile(undefined, true)).to.equal('status-star-none.svg');
+            expect(getWorkspaceStatusIconFile('🟢', false)).to.equal('status-green.svg');
+            expect(getWorkspaceStatusIconFile(undefined, false)).to.equal('status-none.svg');
+        });
+
+        it('keeps label unchanged and adds favorite tooltip/icon metadata when isFavorite is true', () => {
+            const ws: ParsedWorkspace = { id: 'w1', label: 'backend', cwd: '/tmp/backend', focused: false };
+            const agent: ParsedAgent = {
+                id: 'w1:p1',
+                name: 'claude',
+                status: 'working',
+                statusType: 'working',
+                statusIcon: '🟢',
+                isWorking: true,
+                isBlocked: false,
+                workspaceId: 'w1',
+                workspaceLabel: 'backend'
+            };
+
+            const favDisplay = formatWorkspaceDisplay(ws, [], [agent], undefined, true);
+            expect(favDisplay.isFavorite).to.be.true;
+            expect(favDisplay.label).to.equal('backend');
+            expect(favDisplay.statusIconFile).to.equal('status-star-green.svg');
+            expect(favDisplay.tooltip).to.include('★ Favorite workspace');
+
+            const normalDisplay = formatWorkspaceDisplay(ws, [], [agent], undefined, false);
+            expect(normalDisplay.isFavorite).to.be.false;
+            expect(normalDisplay.statusIconFile).to.equal('status-green.svg');
+            expect(normalDisplay.tooltip).to.not.include('★ Favorite workspace');
+        });
+
+        it('prioritizes favorite-workspace agents in grouped mode while preserving urgency priority in priority mode', () => {
+            const agents: ParsedAgent[] = [
+                {
+                    id: 'a-alpha',
+                    name: 'claude',
+                    status: 'working',
+                    statusType: 'working',
+                    statusIcon: '🟢',
+                    isWorking: true,
+                    isBlocked: false,
+                    workspaceId: 'w-alpha',
+                    workspaceLabel: 'alpha'
+                },
+                {
+                    id: 'a-zeta',
+                    name: 'codex',
+                    status: 'working',
+                    statusType: 'working',
+                    statusIcon: '🟢',
+                    isWorking: true,
+                    isBlocked: false,
+                    workspaceId: 'w-zeta',
+                    workspaceLabel: 'zeta'
+                },
+                {
+                    id: 'a-beta-blocked',
+                    name: 'cursor',
+                    status: 'blocked',
+                    statusType: 'blocked',
+                    statusIcon: '🔴',
+                    isWorking: false,
+                    isBlocked: true,
+                    workspaceId: 'w-beta',
+                    workspaceLabel: 'beta'
+                }
+            ];
+
+            const favs = new Set(['w-zeta']);
+
+            // Grouped mode: favorite workspace 'zeta' comes before 'alpha' and 'beta'
+            const grouped = sortAgents(agents, 'grouped', favs);
+            expect(grouped.map(a => a.id)).to.deep.equal(['a-zeta', 'a-alpha', 'a-beta-blocked']);
+
+            // Priority mode: blocked agent stays #1; among same-urgency working agents, favorite 'zeta' beats 'alpha'
+            const priority = sortAgents(agents, 'priority', favs);
+            expect(priority.map(a => a.id)).to.deep.equal(['a-beta-blocked', 'a-zeta', 'a-alpha']);
+        });
+    });
 });
 
 

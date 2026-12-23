@@ -592,5 +592,11 @@
   "Open {0}": "打开 {0}",
   "File not found: {0}": "找不到文件: {0}",
   "Failed to open file: {0}": "无法打开文件: {0}",
-  "Failed to snapshot uncommitted changes": "无法为未提交的更改创建快照"
+  "Failed to snapshot uncommitted changes": "无法为未提交的更改创建快照",
+  "★ Favorite workspace": "★ 收藏的工作区",
+  "Favorite": "收藏",
+  "Toggle Favorite Workspace": "切换收藏工作区",
+  "Select a workspace to star or unstar": "选择要收藏或取消收藏的工作区",
+  "Added \"{0}\" to favorites": "已将 \"{0}\" 添加到收藏",
+  "Removed \"{0}\" from favorites": "已从收藏中移除 \"{0}\""
 }

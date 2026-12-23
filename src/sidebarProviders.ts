@@ -26,6 +26,7 @@ import {
 } from './parsers';
 import { HerdrSocketClient } from './socketClient';
 import { HerdrWorkspaceTreeItem, HerdrTabTreeItem } from './workspaceDragAndDrop';
+import { WorkspaceFavoritesStore, partitionWorkspacesByFavorite } from './workspaceFavorites';
 import { isWorkspaceTrusted } from './workspaceTrust';
 import { getWorktreesForCwds } from './gitContext';
 
@@ -88,6 +89,15 @@ export class HerdrSessionProvider implements vscode.TreeDataProvider<HerdrSessio
 
         return allSessions.map(s => new HerdrSessionTreeItem(s, s === activeSession));
     }
+}
+
+type WorkspaceContextValue = 'workspace' | 'favoriteWorkspace' | 'worktreeWorkspace' | 'favoriteWorktreeWorkspace';
+
+function getWorkspaceContextValue(isWorktree: boolean, isFavorite: boolean): WorkspaceContextValue {
+    if (isWorktree) {
+        return isFavorite ? 'favoriteWorktreeWorkspace' : 'worktreeWorkspace';
+    }
+    return isFavorite ? 'favoriteWorkspace' : 'workspace';
 }
 
 function getAgentContextValue(agent: ParsedAgent): 'blockedAgent' | 'errorAgent' | 'unreadDoneAgent' | 'agent' {
@@ -154,7 +164,8 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
         private socketClient: HerdrSocketClient,
         private readonly getSessionName: () => string,
         private readonly extensionUri?: vscode.Uri,
-        private readonly enrichAgents?: (agents: ParsedAgent[]) => ParsedAgent[]
+        private readonly enrichAgents?: (agents: ParsedAgent[]) => ParsedAgent[],
+        private readonly favoritesStore?: WorkspaceFavoritesStore
     ) {}
 
     private getIconPath(iconFile: string): vscode.Uri {
@@ -364,7 +375,11 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                 }
                 if (snapshot) {
                     if (this.type === 'workspaces') {
-                        const parsedWorkspaces = parseSnapshotWorkspaces(snapshot, os.homedir());
+                        const favoriteIds = this.favoritesStore?.getFavoriteIds(sessionName);
+                        const parsedWorkspaces = partitionWorkspacesByFavorite(
+                            parseSnapshotWorkspaces(snapshot, os.homedir()),
+                            ws => Boolean(favoriteIds?.has(ws.id))
+                        );
                         const rawParsedAgents = parseSnapshotAgents(snapshot, parsedWorkspaces);
                         const parsedAgents = this.enrichAgents ? this.enrichAgents(rawParsedAgents) : rawParsedAgents;
                         const parsedTabs = parseSnapshotTabs(snapshot);
@@ -376,8 +391,9 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                         const searchFieldsByItem = new WeakMap<HerdrWorkspaceTreeItem, ReadonlyArray<string | undefined | null>>();
 
                         const items = parsedWorkspaces.map(ws => {
-                            const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAgents, currentRoot);
-                            const contextValue = displayInfo.isWorktree ? 'worktreeWorkspace' : 'workspace';
+                            const isFavorite = Boolean(favoriteIds?.has(ws.id));
+                            const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAgents, currentRoot, isFavorite);
+                            const contextValue = getWorkspaceContextValue(displayInfo.isWorktree, isFavorite);
                             const wsTabs = parsedTabs.filter(t => t.workspaceId === ws.id);
                             const collapsibleState = wsTabs.length > 1 ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None;
 
@@ -393,7 +409,8 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                                 displayInfo.isCurrentWindow,
                                 undefined,
                                 undefined,
-                                wsTabs
+                                wsTabs,
+                                isFavorite
                             );
 
                             item.description = displayInfo.description;
@@ -404,17 +421,27 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                                 title: l10n.t('Attach'),
                                 arguments: [ws.id, false, ws.label, sessionName]
                             };
-                            searchFieldsByItem.set(item, [ws.label, displayInfo.label, displayInfo.branchName, ws.cwd, ws.id]);
+                            searchFieldsByItem.set(item, [
+                                ws.label,
+                                displayInfo.label,
+                                displayInfo.branchName,
+                                ws.cwd,
+                                ws.id,
+                                isFavorite ? 'favorite' : undefined,
+                                isFavorite ? l10n.t('Favorite') : undefined,
+                                isFavorite ? '★' : undefined
+                            ]);
                             return item;
                         });
                         return this.finalizeItems(items, searchFieldsByItem);
                     }
 
                     if (this.type === 'agents') {
+                        const favoriteIds = this.favoritesStore?.getFavoriteIds(sessionName);
                         const parsedWorkspaces = parseSnapshotWorkspaces(snapshot, os.homedir());
                         const rawParsedAgents = parseSnapshotAgents(snapshot, parsedWorkspaces);
                         const parsedAgents = this.enrichAgents ? this.enrichAgents(rawParsedAgents) : rawParsedAgents;
-                        const sortedAgents = sortAgents(parsedAgents, this.sortOrder);
+                        const sortedAgents = sortAgents(parsedAgents, this.sortOrder, favoriteIds);
                         const worktrees = await getWorktreesForCwds(sortedAgents.map(a => a.workspaceCwd));
                         if (isStale()) {
                             return getStaleFallback();
@@ -505,7 +532,11 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                             return;
                         }
                         const parsedPanes = parsePanes(rawPanes);
-                        const parsedWorkspaces = parseWorkspaces(rawWorkspaces, parsedPanes, os.homedir());
+                        const favoriteIds = this.favoritesStore?.getFavoriteIds(sessionName);
+                        const parsedWorkspaces = partitionWorkspacesByFavorite(
+                            parseWorkspaces(rawWorkspaces, parsedPanes, os.homedir()),
+                            ws => Boolean(favoriteIds?.has(ws.id))
+                        );
                         const rawParsedAgents = parseAgents(rawAgents, parsedWorkspaces);
                         const parsedAgents = this.enrichAgents ? this.enrichAgents(rawParsedAgents) : rawParsedAgents;
                         const parsedTabs = parseTabs(rawTabs);
@@ -519,8 +550,9 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                         const searchFieldsByItem = new WeakMap<HerdrWorkspaceTreeItem, ReadonlyArray<string | undefined | null>>();
 
                         parsedWorkspaces.forEach(ws => {
-                            const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAgents, currentRoot);
-                            const contextValue = displayInfo.isWorktree ? 'worktreeWorkspace' : 'workspace';
+                            const isFavorite = Boolean(favoriteIds?.has(ws.id));
+                            const displayInfo = formatWorkspaceDisplay(ws, worktrees, parsedAgents, currentRoot, isFavorite);
+                            const contextValue = getWorkspaceContextValue(displayInfo.isWorktree, isFavorite);
                             const wsTabs = parsedTabs.filter(t => t.workspaceId === ws.id);
                             const collapsibleState = wsTabs.length > 1 ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None;
 
@@ -536,7 +568,8 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                                 displayInfo.isCurrentWindow,
                                 undefined,
                                 undefined,
-                                wsTabs
+                                wsTabs,
+                                isFavorite
                             );
                             item.description = displayInfo.description;
                             item.tooltip = displayInfo.tooltip;
@@ -546,7 +579,16 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                                 title: l10n.t('Attach'),
                                 arguments: [ws.id, false, ws.label, sessionName]
                             };
-                            searchFieldsByItem.set(item, [ws.label, displayInfo.label, displayInfo.branchName, ws.cwd, ws.id]);
+                            searchFieldsByItem.set(item, [
+                                ws.label,
+                                displayInfo.label,
+                                displayInfo.branchName,
+                                ws.cwd,
+                                ws.id,
+                                isFavorite ? 'favorite' : undefined,
+                                isFavorite ? l10n.t('Favorite') : undefined,
+                                isFavorite ? '★' : undefined
+                            ]);
                             items.push(item);
                         });
 
@@ -598,10 +640,11 @@ export class HerdrWorkspaceProvider implements vscode.TreeDataProvider<vscode.Tr
                             return;
                         }
                         const parsedPanes = parsePanes(rawPanes);
+                        const favoriteIds = this.favoritesStore?.getFavoriteIds(sessionName);
                         const parsedWorkspaces = parseWorkspaces(rawWorkspaces, parsedPanes, os.homedir());
                         const rawParsedAgents = parseAgents(rawAgents, parsedWorkspaces);
                         const parsedAgents = this.enrichAgents ? this.enrichAgents(rawParsedAgents) : rawParsedAgents;
-                        const sortedAgents = sortAgents(parsedAgents, this.sortOrder);
+                        const sortedAgents = sortAgents(parsedAgents, this.sortOrder, favoriteIds);
                         const worktrees = await getWorktreesForCwds(sortedAgents.map(a => a.workspaceCwd));
                         if (isStale()) {
                             resolve(getStaleFallback());

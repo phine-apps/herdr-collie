@@ -592,5 +592,11 @@
   "Open {0}": "Open {0}",
   "File not found: {0}": "File not found: {0}",
   "Failed to open file: {0}": "Failed to open file: {0}",
-  "Failed to snapshot uncommitted changes": "Failed to snapshot uncommitted changes"
+  "Failed to snapshot uncommitted changes": "Failed to snapshot uncommitted changes",
+  "★ Favorite workspace": "★ Favorite workspace",
+  "Favorite": "Favorite",
+  "Toggle Favorite Workspace": "Toggle Favorite Workspace",
+  "Select a workspace to star or unstar": "Select a workspace to star or unstar",
+  "Added \"{0}\" to favorites": "Added \"{0}\" to favorites",
+  "Removed \"{0}\" from favorites": "Removed \"{0}\" from favorites"
 }

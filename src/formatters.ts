@@ -255,28 +255,29 @@ export function getAgentStatusThemeIcon(
 
 /**
  * Maps rolled-up agent status to SVG icon filename in media/icons/:
- * - 🔴 Blocked / ❌ Error: status-red.svg
- * - ✅ Unread Done: status-blue.svg
- * - 🟡 Idle/Waiting: status-yellow.svg
- * - 🟢 Working: status-green.svg
- * - ⚪ Done/Other: status-gray.svg
- * - None: status-none.svg
+ * - 🔴 Blocked / ❌ Error: status-red.svg (or status-star-red.svg when favorited)
+ * - ✅ Unread Done: status-blue.svg (or status-star-blue.svg)
+ * - 🟡 Idle/Waiting: status-yellow.svg (or status-star-yellow.svg)
+ * - 🟢 Working: status-green.svg (or status-star-green.svg)
+ * - ⚪ Done/Other: status-gray.svg (or status-star-gray.svg)
+ * - None: status-none.svg (or status-star-none.svg)
  */
-export function getWorkspaceStatusIconFile(statusIcon?: string): string {
+export function getWorkspaceStatusIconFile(statusIcon?: string, isFavorite: boolean = false): string {
+    const prefix = isFavorite ? 'status-star-' : 'status-';
     switch (statusIcon) {
         case '🔴':
         case '❌':
-            return 'status-red.svg';
+            return `${prefix}red.svg`;
         case '✅':
-            return 'status-blue.svg';
+            return `${prefix}blue.svg`;
         case '🟡':
-            return 'status-yellow.svg';
+            return `${prefix}yellow.svg`;
         case '🟢':
-            return 'status-green.svg';
+            return `${prefix}green.svg`;
         case '⚪':
-            return 'status-gray.svg';
+            return `${prefix}gray.svg`;
         default:
-            return 'status-none.svg';
+            return `${prefix}none.svg`;
     }
 }
 
@@ -328,6 +329,7 @@ export interface WorkspaceDisplayInfo {
     isFocused: boolean;
     isCurrentWindow: boolean;
     isWorktree: boolean;
+    isFavorite: boolean;
     branchName?: string;
     agentBadges?: string;
     matchedAgents: ParsedAgent[];
@@ -486,7 +488,8 @@ export function formatWorkspaceDisplay(
     ws: ParsedWorkspace,
     worktrees: GitWorktreeInfo[] = [],
     agents: ParsedAgent[] = [],
-    currentWorkspaceFolder?: string
+    currentWorkspaceFolder?: string,
+    isFavorite: boolean = false
 ): WorkspaceDisplayInfo {
     const wsCwdReal = ws.cwd ? safeRealPath(ws.cwd) : '';
     const wsCwdNorm = normalizePathForComparison(wsCwdReal);
@@ -556,6 +559,9 @@ export function formatWorkspaceDisplay(
     const tooltipLines: string[] = [
         l10n.t('Workspace: {0}', `${ws.label}${isFocused ? l10n.t(' (Active in Herdr)') : ''}`)
     ];
+    if (isFavorite) {
+        tooltipLines.push(l10n.t('★ Favorite workspace'));
+    }
     if (ws.cwd) {
         tooltipLines.push(l10n.t('Path: {0}', ws.cwd));
     }
@@ -586,7 +592,7 @@ export function formatWorkspaceDisplay(
         iconId = 'folder-active';
     }
 
-    const statusIconFile = getWorkspaceStatusIconFile(statusIcon);
+    const statusIconFile = getWorkspaceStatusIconFile(statusIcon, isFavorite);
 
     return {
         label,
@@ -600,6 +606,7 @@ export function formatWorkspaceDisplay(
         isFocused,
         isCurrentWindow,
         isWorktree,
+        isFavorite,
         branchName,
         agentBadges: agentBadges || undefined,
         matchedAgents: wsAgents
@@ -757,13 +764,19 @@ export function formatAgentDisplay(
 export type AgentSortOrder = 'grouped' | 'priority';
 
 /**
- * Sorts agents by workspace group (grouped) or attention queue urgency (priority)
+ * Sorts agents by workspace group (grouped) or attention queue urgency (priority).
+ * When `favoriteWorkspaceIds` is provided:
+ * - In 'grouped' mode, agents belonging to favorite workspaces appear first.
+ * - In 'priority' mode, urgency stays primary and favorite workspaces break ties.
  */
 export function sortAgents(
     agents: ParsedAgent[], 
-    sortOrder: AgentSortOrder = 'grouped'
+    sortOrder: AgentSortOrder = 'grouped',
+    favoriteWorkspaceIds?: ReadonlySet<string>
 ): ParsedAgent[] {
     const list = [...agents];
+    const isFavWs = (agent: ParsedAgent): boolean =>
+        Boolean(favoriteWorkspaceIds && agent.workspaceId && favoriteWorkspaceIds.has(agent.workspaceId));
 
     if (sortOrder === 'priority') {
         const priorityScore = (agent: ParsedAgent): number => {
@@ -782,6 +795,11 @@ export function sortAgents(
             if (scoreA !== scoreB) {
                 return scoreA - scoreB;
             }
+            const favA = isFavWs(a);
+            const favB = isFavWs(b);
+            if (favA !== favB) {
+                return favA ? -1 : 1;
+            }
             const wsA = a.workspaceLabel || a.workspaceId || '';
             const wsB = b.workspaceLabel || b.workspaceId || '';
             if (wsA !== wsB) {
@@ -791,8 +809,13 @@ export function sortAgents(
         });
     }
 
-    // 'grouped' sort: Group by workspace, then pane ID / agent name
+    // 'grouped' sort: Favorite workspaces first, then group by workspace, then pane ID / agent name
     return list.sort((a, b) => {
+        const favA = isFavWs(a);
+        const favB = isFavWs(b);
+        if (favA !== favB) {
+            return favA ? -1 : 1;
+        }
         const wsA = a.workspaceLabel || (a.workspaceId ? `Workspace ${a.workspaceId}` : '');
         const wsB = b.workspaceLabel || (b.workspaceId ? `Workspace ${b.workspaceId}` : '');
         if (wsA !== wsB) {
