@@ -32,7 +32,7 @@ pnpm run publish:vsce
 
 ## Release Checklist
 
-1. Run `pnpm run compile` and `pnpm test`.
-2. Build a local package with `pnpm run package`.
+1. Run `pnpm run verify` (`typecheck` and unit/integration tests).
+2. Build and size-check a local package with `pnpm run verify:package` (or `pnpm run package`).
 3. Install the `.vsix` locally and smoke-test features (including both Trusted and Restricted Mode workspaces).
 4. Update `package.json` and `CHANGELOG.md` for the release version.

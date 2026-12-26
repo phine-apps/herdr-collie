@@ -302,7 +302,7 @@ function parseStatusMessage(...candidates: unknown[]): string | undefined {
 
 function resolveAgentIdentifiers(a: JsonRecord): { id: string; name: string; workspaceId?: string } {
     const id = firstNonEmptyString(a.pane_id, a.id, a.name, 'Unknown');
-    const name = firstNonEmptyString(a.name, a.agent, id);
+    const name = firstNonEmptyString(a.name, a.display_agent, a.agent, id);
     let workspaceId = a.workspace_id ? asString(a.workspace_id) : undefined;
     if (!workspaceId && id.includes(':')) {
         workspaceId = id.split(':')[0];
@@ -612,8 +612,12 @@ export function parseSnapshotAgents(
         rawAgents = panes
             .filter(p => p.agent_status && p.agent_status !== 'unknown')
             .map(p => ({
+                pane_id: p.pane_id,
                 id: p.pane_id,
-                name: p.name || p.pane_id,
+                name: firstNonEmptyString(p.name, p.display_agent, p.agent, p.pane_id),
+                display_agent: p.display_agent,
+                agent: p.agent,
+                agent_status: p.agent_status,
                 status: p.agent_status,
                 workspace_id: p.workspace_id
             }));

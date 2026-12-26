@@ -7,7 +7,7 @@ import * as net from 'net';
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
-import { HerdrSocketClient, getSessionSocketPath, validateSessionName, sanitizeSessionName, normalizeConfiguredSessionName, isSafeCliTargetId } from '../../socketClient';
+import { HerdrSocketClient, DEFAULT_HERDR_SUBSCRIPTIONS, getSessionSocketPath, validateSessionName, sanitizeSessionName, normalizeConfiguredSessionName, isSafeCliTargetId } from '../../socketClient';
 
 function getTestSocketDir(): string {
     return process.env['HERDR_TEST_SOCKET_DIR'] || os.tmpdir();
@@ -320,15 +320,26 @@ describe('HerdrSocketClient Unit Tests', function() {
     describe('getSessionSocketPath', () => {
         let origSocketPath: string | undefined;
         let origSession: string | undefined;
+        let origXdg: string | undefined;
+        let origAppData: string | undefined;
+        let origPlatformDesc: PropertyDescriptor | undefined;
 
         beforeEach(() => {
             origSocketPath = process.env['HERDR_SOCKET_PATH'];
             origSession = process.env['HERDR_SESSION'];
+            origXdg = process.env['XDG_CONFIG_HOME'];
+            origAppData = process.env['APPDATA'];
+            origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
             delete process.env['HERDR_SOCKET_PATH'];
             delete process.env['HERDR_SESSION'];
+            delete process.env['XDG_CONFIG_HOME'];
+            delete process.env['APPDATA'];
         });
 
         afterEach(() => {
+            if (origPlatformDesc) {
+                Object.defineProperty(process, 'platform', origPlatformDesc);
+            }
             if (origSocketPath !== undefined) {
                 process.env['HERDR_SOCKET_PATH'] = origSocketPath;
             } else {
@@ -338,6 +349,16 @@ describe('HerdrSocketClient Unit Tests', function() {
                 process.env['HERDR_SESSION'] = origSession;
             } else {
                 delete process.env['HERDR_SESSION'];
+            }
+            if (origXdg !== undefined) {
+                process.env['XDG_CONFIG_HOME'] = origXdg;
+            } else {
+                delete process.env['XDG_CONFIG_HOME'];
+            }
+            if (origAppData !== undefined) {
+                process.env['APPDATA'] = origAppData;
+            } else {
+                delete process.env['APPDATA'];
             }
         });
 
@@ -380,6 +401,24 @@ describe('HerdrSocketClient Unit Tests', function() {
             const result = getSessionSocketPath('../../tmp/malicious');
             expect(result).to.not.include('..');
             expect(result).to.equal(path.join(os.homedir(), '.config', 'herdr', 'sessions', 'malicious', 'herdr.sock'));
+        });
+
+        it('honors XDG_CONFIG_HOME on Unix and APPDATA on Windows and ignores relative paths', () => {
+            Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' });
+            process.env['XDG_CONFIG_HOME'] = '/xdg/config';
+            expect(getSessionSocketPath()).to.equal(path.join('/xdg/config', 'herdr', 'herdr.sock'));
+            expect(getSessionSocketPath('vscode')).to.equal(path.join('/xdg/config', 'herdr', 'sessions', 'vscode', 'herdr.sock'));
+
+            process.env['XDG_CONFIG_HOME'] = 'relative/xdg';
+            expect(getSessionSocketPath()).to.equal(path.join(os.homedir(), '.config', 'herdr', 'herdr.sock'));
+
+            Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' });
+            process.env['APPDATA'] = 'C:\\Users\\dev\\AppData\\Roaming';
+            expect(getSessionSocketPath()).to.equal(path.join('C:\\Users\\dev\\AppData\\Roaming', 'herdr', 'herdr.sock'));
+            expect(getSessionSocketPath('vscode')).to.equal(path.join('C:\\Users\\dev\\AppData\\Roaming', 'herdr', 'sessions', 'vscode', 'herdr.sock'));
+
+            process.env['APPDATA'] = 'relative\\appdata';
+            expect(getSessionSocketPath()).to.equal(path.join(os.homedir(), 'AppData', 'Roaming', 'herdr', 'herdr.sock'));
         });
     });
 
@@ -656,6 +695,142 @@ describe('HerdrSocketClient Unit Tests', function() {
             expect(calls.map(c => c.method)).to.deep.equal(['pane.send_input', 'pane.send_text', 'pane.send_keys']);
 
             client.dispose();
+        });
+
+        it('sendAgentPrompt sends { target, text } matching Herdr AgentPromptParams schema and subscriptions include pane.agent_status_changed', async () => {
+            const client = new HerdrSocketClient('default', '/tmp/unused-agent-prompt.sock');
+            const calls: Array<{ method: string; params: any }> = [];
+            (client as any).request = async (method: string, params: any) => {
+                calls.push({ method, params });
+                return { ok: true };
+            };
+
+            try {
+                await client.sendAgentPrompt('w1:p1', 'run tests');
+                expect(calls).to.deep.equal([
+                    { method: 'agent.prompt', params: { target: 'w1:p1', text: 'run tests' } }
+                ]);
+                expect(DEFAULT_HERDR_SUBSCRIPTIONS).to.deep.include({ type: 'pane.agent_status_changed' });
+            } finally {
+                client.dispose();
+            }
+        });
+
+        it('consumes events.subscribe RPC responses (id=collie_sub) without emitting spurious events and surfaces subscribe errors', () => {
+            const { EventEmitter } = require('events');
+            const netModule = require('net');
+            const origCreateConn = netModule.createConnection;
+            const fakeSocket: any = new EventEmitter();
+            fakeSocket.destroy = () => {};
+            fakeSocket.write = (_data: string, cb?: (err?: Error) => void) => {
+                cb?.();
+                return true;
+            };
+            netModule.createConnection = () => fakeSocket;
+
+            const client = HerdrSocketClient.fromSocketPath(path.join(getTestSocketDir(), 'sub-ack.sock'));
+            const events: any[] = [];
+            const errors: Error[] = [];
+            client.on('event', (ev) => events.push(ev));
+            client.on('error', (err) => errors.push(err));
+
+            try {
+                client.connect();
+                fakeSocket.emit('connect');
+
+                // Success RPC ack for events.subscribe must NOT emit 'event' or 'error'
+                fakeSocket.emit('data', Buffer.from(JSON.stringify({ id: 'collie_sub', result: { subscribed: true } }) + '\n'));
+                expect(events).to.have.lengthOf(0);
+                expect(errors).to.have.lengthOf(0);
+
+                // Error RPC response for events.subscribe must emit 'error' and NOT 'event'
+                fakeSocket.emit('data', Buffer.from(JSON.stringify({ id: 'collie_sub', error: { code: 'invalid_subscription', message: 'Bad subscription' } }) + '\n'));
+                expect(events).to.have.lengthOf(0);
+                expect(errors).to.have.lengthOf(1);
+                expect(errors[0].message).to.equal('Bad subscription');
+
+                // Actual pushed subscription event must still be emitted
+                fakeSocket.emit('data', Buffer.from(JSON.stringify({
+                    event: 'pane.agent_status_changed',
+                    data: { pane_id: 'w1:p1', workspace_id: 'w1', agent_status: 'blocked', display_agent: 'Claude' }
+                }) + '\n'));
+                expect(events).to.have.lengthOf(1);
+                expect(events[0].event).to.equal('pane.agent_status_changed');
+            } finally {
+                client.dispose();
+                netModule.createConnection = origCreateConn;
+            }
+        });
+
+        it('falls back to legacy events.subscribe without pane.agent_status_changed when older servers reject the topic', () => {
+            const { EventEmitter } = require('events');
+            const netModule = require('net');
+            const origCreateConn = netModule.createConnection;
+            const writtenPayloads: any[] = [];
+            const fakeSocket: any = new EventEmitter();
+            fakeSocket.destroy = () => {};
+            fakeSocket.write = (data: string, cb?: (err?: Error) => void) => {
+                writtenPayloads.push(JSON.parse(data.trim()));
+                cb?.();
+                return true;
+            };
+            netModule.createConnection = () => fakeSocket;
+
+            const client = HerdrSocketClient.fromSocketPath(path.join(getTestSocketDir(), 'sub-fallback.sock'));
+            const events: any[] = [];
+            const errors: Error[] = [];
+            client.on('event', (ev) => events.push(ev));
+            client.on('error', (err) => errors.push(err));
+
+            try {
+                client.connect();
+                fakeSocket.emit('connect');
+                expect(writtenPayloads).to.have.lengthOf(1);
+                expect(writtenPayloads[0].id).to.equal('collie_sub');
+                expect(writtenPayloads[0].params.subscriptions).to.deep.include({ type: 'pane.agent_status_changed' });
+
+                // Older Herdr server rejects pane.agent_status_changed -> client silently retries without it
+                fakeSocket.emit('data', Buffer.from(JSON.stringify({
+                    id: 'collie_sub',
+                    error: { code: 'invalid_params', message: 'unknown variant `pane.agent_status_changed`' }
+                }) + '\n'));
+                expect(errors).to.have.lengthOf(0);
+                expect(events).to.have.lengthOf(0);
+                expect(writtenPayloads).to.have.lengthOf(2);
+                expect(writtenPayloads[1].id).to.equal('collie_sub_fallback');
+                expect(writtenPayloads[1].params.subscriptions).to.not.deep.include({ type: 'pane.agent_status_changed' });
+
+                // Fallback ack succeeds cleanly without emitting event/error
+                fakeSocket.emit('data', Buffer.from(JSON.stringify({
+                    id: 'collie_sub_fallback',
+                    result: { subscribed: true }
+                }) + '\n'));
+                expect(errors).to.have.lengthOf(0);
+                expect(events).to.have.lengthOf(0);
+
+                // If fallback also fails, error is surfaced (and no infinite retry loop)
+                fakeSocket.emit('data', Buffer.from(JSON.stringify({
+                    id: 'collie_sub_fallback',
+                    error: { code: 'internal_error', message: 'Fallback failed' }
+                }) + '\n'));
+                expect(errors).to.have.lengthOf(1);
+                expect(errors[0].message).to.equal('Fallback failed');
+                expect(writtenPayloads).to.have.lengthOf(2);
+
+                // Reconnect resets fallback state and also triggers fallback on structured error.code (e.g. unknown_event)
+                fakeSocket.emit('connect');
+                expect(writtenPayloads).to.have.lengthOf(3);
+                fakeSocket.emit('data', Buffer.from(JSON.stringify({
+                    id: 'collie_sub',
+                    error: { code: 'unknown_event', message: 'invalid params' }
+                }) + '\n'));
+                expect(errors).to.have.lengthOf(1);
+                expect(writtenPayloads).to.have.lengthOf(4);
+                expect(writtenPayloads[3].id).to.equal('collie_sub_fallback');
+            } finally {
+                client.dispose();
+                netModule.createConnection = origCreateConn;
+            }
         });
 
         it('preserves MAX_DISCONNECT_RETRIES (8) and fast disconnect backoff across ECONNREFUSED retries after disconnect', () => {

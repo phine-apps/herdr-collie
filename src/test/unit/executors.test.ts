@@ -55,8 +55,12 @@ describe('executors Unit Tests', () => {
 
         it('should merge options and preserve custom env while removing HERDR variables', (done) => {
             process.env['HERDR_WORKSPACE'] = 'nested-ws';
+            process.env['HERDR_WORKSPACE_ID'] = 'ws-1';
+            process.env['HERDR_TAB_ID'] = 'tab-1';
             process.env['HERDR_PANE_ID'] = 'pane-123';
             process.env['HERDR_AGENT'] = 'agent-xyz';
+            process.env['HERDR_SOCKET_PATH'] = '/tmp/nested.sock';
+            process.env['HERDR_ENV'] = '1';
 
             const customOptions = { cwd: '/custom/dir', env: { CUSTOM_VAR: 'value' } };
 
@@ -67,12 +71,20 @@ describe('executors Unit Tests', () => {
                 expect(opts.cwd).to.equal('/custom/dir');
                 expect(opts.env.CUSTOM_VAR).to.equal('value');
                 expect(opts.env).to.not.have.property('HERDR_WORKSPACE');
+                expect(opts.env).to.not.have.property('HERDR_WORKSPACE_ID');
+                expect(opts.env).to.not.have.property('HERDR_TAB_ID');
                 expect(opts.env).to.not.have.property('HERDR_PANE_ID');
                 expect(opts.env).to.not.have.property('HERDR_AGENT');
+                expect(opts.env).to.not.have.property('HERDR_SOCKET_PATH');
+                expect(opts.env).to.not.have.property('HERDR_ENV');
 
                 delete process.env['HERDR_WORKSPACE'];
+                delete process.env['HERDR_WORKSPACE_ID'];
+                delete process.env['HERDR_TAB_ID'];
                 delete process.env['HERDR_PANE_ID'];
                 delete process.env['HERDR_AGENT'];
+                delete process.env['HERDR_SOCKET_PATH'];
+                delete process.env['HERDR_ENV'];
                 done();
             });
         });
@@ -173,6 +185,39 @@ describe('executors Unit Tests', () => {
             expect(recordedCalls[0].file).to.equal('git');
             expect(recordedCalls[0].args).to.deep.equal(['branch', '--show-current']);
             expect(recordedCalls[0].options.cwd).to.equal('/repo');
+        });
+
+        it('forces English Git messages by stripping LC_ALL and setting LC_MESSAGES=C and LANGUAGE=C while preserving LC_CTYPE', async () => {
+            const origLcAll = process.env['LC_ALL'];
+            const origLcCtype = process.env['LC_CTYPE'];
+            const origLcMessages = process.env['LC_MESSAGES'];
+            const origLanguage = process.env['LANGUAGE'];
+            const origLowerLcAll = process.env['lc_all'];
+            const origLowerLcCtype = process.env['lc_ctype'];
+            process.env['LC_ALL'] = 'ja_JP.UTF-8';
+            delete process.env['LC_CTYPE'];
+            process.env['lc_ctype'] = '';
+            process.env['LC_MESSAGES'] = 'ja_JP.UTF-8';
+            process.env['LANGUAGE'] = 'ja';
+            process.env['lc_all'] = 'ja_JP.UTF-8';
+            try {
+                mockStdout = '';
+                await runGitCmd(['status'], '/repo');
+                const env = recordedCalls[0].options.env;
+                expect(env).to.not.have.property('LC_ALL');
+                expect(env).to.not.have.property('lc_all');
+                expect(env).to.not.have.property('lc_ctype');
+                expect(env.LC_CTYPE).to.equal('ja_JP.UTF-8');
+                expect(env.LC_MESSAGES).to.equal('C');
+                expect(env.LANGUAGE).to.equal('C');
+            } finally {
+                if (origLcAll !== undefined) process.env['LC_ALL'] = origLcAll; else delete process.env['LC_ALL'];
+                if (origLcCtype !== undefined) process.env['LC_CTYPE'] = origLcCtype; else delete process.env['LC_CTYPE'];
+                if (origLcMessages !== undefined) process.env['LC_MESSAGES'] = origLcMessages; else delete process.env['LC_MESSAGES'];
+                if (origLanguage !== undefined) process.env['LANGUAGE'] = origLanguage; else delete process.env['LANGUAGE'];
+                if (origLowerLcAll !== undefined) process.env['lc_all'] = origLowerLcAll; else delete process.env['lc_all'];
+                if (origLowerLcCtype !== undefined) process.env['lc_ctype'] = origLowerLcCtype; else delete process.env['lc_ctype'];
+            }
         });
 
         it('should reject with helpful error message when Git is missing', async () => {

@@ -2621,5 +2621,137 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
                 hud.dispose();
             }
         });
+
+        it('unwraps nested Herdr SubscriptionEventEnvelope and EventEnvelope { event, data } payloads in handleSocketEvent', async () => {
+            const { EventEmitter } = require('events');
+            const warningsShown: string[] = [];
+            const origShowWarning = mockVscode.window.showWarningMessage;
+            (mockVscode.window as any).showWarningMessage = async (msg: string) => {
+                warningsShown.push(msg);
+                return undefined;
+            };
+
+            const emitterClient: any = new EventEmitter();
+            emitterClient.isConnected = true;
+            emitterClient.getSnapshot = async () => null;
+
+            const hud = new AgentHUD(emitterClient as unknown as HerdrSocketClient, () => 'default');
+            try {
+                // Real Herdr 0.9.5 SubscriptionEventEnvelope (dot-separated event, no blocked_kind/status_message)
+                emitterClient.emit('event', {
+                    event: 'pane.agent_status_changed',
+                    data: {
+                        pane_id: 'w1:p9',
+                        workspace_id: 'w1',
+                        agent_status: 'blocked',
+                        agent: 'claude',
+                        display_agent: 'Claude Code',
+                        title: 'claude',
+                        state_labels: {}
+                    }
+                });
+                // EventEnvelope variant with optional metadata
+                emitterClient.emit('event', {
+                    event: 'pane_agent_status_changed',
+                    data: {
+                        type: 'pane_agent_status_changed',
+                        pane_id: 'w1:p10',
+                        workspace_id: 'w1',
+                        agent_status: 'blocked',
+                        blocked_kind: 'permission',
+                        status_message: 'Allow npm test?',
+                        display_agent: 'codex'
+                    }
+                });
+                await new Promise(r => setTimeout(r, 20));
+                expect(warningsShown).to.have.lengthOf(2);
+                expect(warningsShown[0]).to.include("Agent 'Claude Code' requires input / confirmation");
+                expect(warningsShown[1]).to.include("Agent 'codex' requires input / confirmation");
+                expect(warningsShown[1]).to.include('Allow npm test?');
+            } finally {
+                mockVscode.window.showWarningMessage = origShowWarning;
+                hud.dispose();
+            }
+        });
+
+        it('ignores non-agent status events, prevents envelope id hijacking, and handles empty string fallbacks in handleSocketEvent', async () => {
+            const { EventEmitter } = require('events');
+            const warningsShown: string[] = [];
+            const errorsShown: string[] = [];
+            const origShowWarning = mockVscode.window.showWarningMessage;
+            const origShowError = mockVscode.window.showErrorMessage;
+            (mockVscode.window as any).showWarningMessage = async (msg: string) => {
+                warningsShown.push(msg);
+                return undefined;
+            };
+            (mockVscode.window as any).showErrorMessage = async (msg: string) => {
+                errorsShown.push(msg);
+                return undefined;
+            };
+
+            const emitterClient: any = new EventEmitter();
+            emitterClient.isConnected = true;
+            emitterClient.getSnapshot = async () => null;
+
+            const hud = new AgentHUD(emitterClient as unknown as HerdrSocketClient, () => 'default');
+            try {
+                // 1. Non-agent events carrying generic `status: 'failed' | 'error' | 'waiting'` must NOT trigger notifications
+                emitterClient.emit('event', {
+                    event: 'pane.exited',
+                    data: { pane_id: 'w1:p1', status: 'failed' }
+                });
+                emitterClient.emit('event', {
+                    event: 'worktree.created',
+                    id: 'wt-1',
+                    status: 'error'
+                });
+                emitterClient.emit('event', {
+                    event: 'session.updated',
+                    data: { pane_id: 'w1:p2', status: 'waiting' }
+                });
+
+                // 2. Envelope `id` must NOT hijack `agentId` when `data` is present
+                emitterClient.emit('event', {
+                    id: 'evt-999',
+                    event: 'pane.agent_status_changed',
+                    data: { agent_status: 'error' }
+                });
+                emitterClient.emit('event', {
+                    id: 'evt-1000',
+                    event: 'agent.error',
+                    data: { agent: 'claude-worker', status: 'error', status_message: 'Exit 1' }
+                });
+
+                // 3. Empty string `agent_status: ''` and `name: ''` fall back cleanly on agent events
+                emitterClient.emit('event', {
+                    event: 'pane.agent_status_changed',
+                    data: {
+                        pane_id: 'w1:p11',
+                        agent_status: '',
+                        status: 'blocked',
+                        name: '',
+                        display_agent: 'Claude Code',
+                        agent: 'claude'
+                    }
+                });
+
+                await new Promise(r => setTimeout(r, 20));
+
+                expect(errorsShown).to.have.lengthOf(1);
+                expect(errorsShown[0]).to.include("Agent 'claude-worker' encountered an error");
+                expect((hud as any).pendingSocketErrorAgents.has('evt-999')).to.be.false;
+                expect((hud as any).pendingSocketErrorAgents.has('evt-1000')).to.be.false;
+                expect((hud as any).pendingSocketErrorAgents.has('w1:p1')).to.be.false;
+                expect((hud as any).pendingSocketErrorAgents.has('wt-1')).to.be.false;
+                expect((hud as any).pendingSocketErrorAgents.has('claude-worker')).to.be.true;
+
+                expect(warningsShown).to.have.lengthOf(1);
+                expect(warningsShown[0]).to.include("Agent 'Claude Code' requires input / confirmation");
+            } finally {
+                mockVscode.window.showWarningMessage = origShowWarning;
+                mockVscode.window.showErrorMessage = origShowError;
+                hud.dispose();
+            }
+        });
     });
 });

@@ -31,7 +31,7 @@ To keep the initial release lightweight, intuitive, and focused on the core deve
 ---
 
 ### 📌 P6: Herdr Plugin Bridge & Deep Linking (プラグイン拡張 & `herdr://` リンク)
-* **Goal**: Seamlessly synchronize Herdr's custom plugins (`manifest.json`) and URL schemes with VS Code.
+* **Goal**: Seamlessly synchronize Herdr's custom plugins (`herdr-plugin.toml`) and URL schemes with VS Code.
 * **Key Capabilities**:
   1. **Dynamic Plugin Action Palette**: Discovers third-party Herdr plugins via `herdr plugin list --json` and exposes their actions in VS Code menus dynamically.
   2. **`herdr://` Deep Link Handler**: Clicking links like `herdr://workspace/auth/pane/2` in terminal or markdown automatically focuses that workspace and pane in VS Code.

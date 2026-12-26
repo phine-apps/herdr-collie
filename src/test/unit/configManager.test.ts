@@ -24,8 +24,8 @@ describe('configManager Unit Tests', () => {
             const result = generateEmbeddedConfigContent('', true);
             const parsed: any = toml.parse(result);
             expect(parsed.ui).to.be.an('object');
-            expect(parsed.ui.sidebar_width).to.equal(0);
-            expect(parsed.ui.sidebar_min_width).to.equal(0);
+            expect(parsed.ui.sidebar_width).to.be.undefined;
+            expect(parsed.ui.sidebar_min_width).to.be.undefined;
             expect(parsed.ui.sidebar_start_collapsed).to.equal(true);
             expect(parsed.ui.sidebar_collapsed_mode).to.equal('hidden');
         });
@@ -48,13 +48,13 @@ accent = "#ffffff"
             expect(parsed.session.resume_agents_on_restore).to.equal(true);
             expect(parsed.ui.mouse_capture).to.equal(false);
             expect(parsed.ui.accent).to.equal('#ffffff');
-            expect(parsed.ui.sidebar_width).to.equal(0);
-            expect(parsed.ui.sidebar_min_width).to.equal(0);
+            expect(parsed.ui.sidebar_width).to.be.undefined;
+            expect(parsed.ui.sidebar_min_width).to.be.undefined;
             expect(parsed.ui.sidebar_start_collapsed).to.equal(true);
             expect(parsed.ui.sidebar_collapsed_mode).to.equal('hidden');
         });
 
-        it('should override existing sidebar settings', () => {
+        it('should override collapse/mode sidebar settings while preserving user width settings', () => {
             const original = `
 [ui]
 sidebar_width = 26
@@ -65,8 +65,8 @@ sidebar_collapsed_mode = "compact"
             const result = generateEmbeddedConfigContent(original, true);
             const parsed: any = toml.parse(result);
 
-            expect(parsed.ui.sidebar_width).to.equal(0);
-            expect(parsed.ui.sidebar_min_width).to.equal(0);
+            expect(parsed.ui.sidebar_width).to.equal(26);
+            expect(parsed.ui.sidebar_min_width).to.equal(18);
             expect(parsed.ui.sidebar_start_collapsed).to.equal(true);
             expect(parsed.ui.sidebar_collapsed_mode).to.equal('hidden');
         });
@@ -75,6 +75,48 @@ sidebar_collapsed_mode = "compact"
             const original = 'accent = "red"\n';
             const result = generateEmbeddedConfigContent(original, false);
             expect(result).to.equal(original);
+        });
+    });
+
+    describe('getOriginalConfigPath', () => {
+        let origConfigEnv: string | undefined;
+        let origOriginalConfigEnv: string | undefined;
+        let origXdg: string | undefined;
+        let origAppData: string | undefined;
+        let origPlatformDesc: PropertyDescriptor | undefined;
+
+        beforeEach(() => {
+            origConfigEnv = process.env['HERDR_CONFIG_PATH'];
+            origOriginalConfigEnv = process.env['HERDR_ORIGINAL_CONFIG_PATH'];
+            origXdg = process.env['XDG_CONFIG_HOME'];
+            origAppData = process.env['APPDATA'];
+            origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+            delete process.env['HERDR_CONFIG_PATH'];
+            delete process.env['HERDR_ORIGINAL_CONFIG_PATH'];
+            delete process.env['XDG_CONFIG_HOME'];
+            delete process.env['APPDATA'];
+            setOriginalConfigPathForTesting(null);
+        });
+
+        afterEach(() => {
+            if (origPlatformDesc) Object.defineProperty(process, 'platform', origPlatformDesc);
+            if (origConfigEnv !== undefined) process.env['HERDR_CONFIG_PATH'] = origConfigEnv; else delete process.env['HERDR_CONFIG_PATH'];
+            if (origOriginalConfigEnv !== undefined) process.env['HERDR_ORIGINAL_CONFIG_PATH'] = origOriginalConfigEnv; else delete process.env['HERDR_ORIGINAL_CONFIG_PATH'];
+            if (origXdg !== undefined) process.env['XDG_CONFIG_HOME'] = origXdg; else delete process.env['XDG_CONFIG_HOME'];
+            if (origAppData !== undefined) process.env['APPDATA'] = origAppData; else delete process.env['APPDATA'];
+            setOriginalConfigPathForTesting(null);
+        });
+
+        it('respects XDG_CONFIG_HOME on Unix', () => {
+            Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' });
+            process.env['XDG_CONFIG_HOME'] = '/custom/xdg';
+            expect(getOriginalConfigPath()).to.equal(path.join('/custom/xdg', 'herdr', 'config.toml'));
+        });
+
+        it('respects APPDATA on Windows', () => {
+            Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' });
+            process.env['APPDATA'] = 'C:\\Users\\dev\\AppData\\Roaming';
+            expect(getOriginalConfigPath()).to.equal(path.join('C:\\Users\\dev\\AppData\\Roaming', 'herdr', 'config.toml'));
         });
     });
 

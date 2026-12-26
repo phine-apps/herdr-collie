@@ -677,32 +677,32 @@
         {
           "command": "herdr-collie.sendDiagnostics",
           "when": "editorTextFocus",
-          "group": "herdr@2"
+          "group": "herdr@3"
         },
         {
           "command": "herdr-collie.sendHoverInfo",
           "when": "editorTextFocus",
-          "group": "herdr@3"
+          "group": "herdr@4"
         },
         {
           "command": "herdr-collie.sendWorkspaceProblems",
           "when": "editorTextFocus",
-          "group": "herdr@4"
+          "group": "herdr@5"
         },
         {
           "command": "herdr-collie.sendStagedChanges",
           "when": "editorTextFocus && gitOpenRepositoryCount > 0",
-          "group": "herdr@5"
+          "group": "herdr@6"
         },
         {
           "command": "herdr-collie.sendWorkingTreeChanges",
           "when": "editorTextFocus && gitOpenRepositoryCount > 0",
-          "group": "herdr@6"
+          "group": "herdr@7"
         },
         {
           "command": "herdr-collie.sendBranchContext",
           "when": "editorTextFocus && gitOpenRepositoryCount > 0",
-          "group": "herdr@7"
+          "group": "herdr@8"
         }
       ],
       "view/title": [
@@ -854,36 +854,6 @@
           "group": "0_favorite@1"
         },
         {
-          "command": "herdr-collie.reviewWorktree",
-          "when": "view == herdr-collie.workspaces && (viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
-          "group": "inline@0"
-        },
-        {
-          "command": "herdr-collie.createPullRequestFromWorktree",
-          "when": "view == herdr-collie.workspaces && (viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
-          "group": "inline@1"
-        },
-        {
-          "command": "herdr-collie.mergeWorktree",
-          "when": "view == herdr-collie.workspaces && (viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
-          "group": "inline@2"
-        },
-        {
-          "command": "herdr-collie.removeWorktree",
-          "when": "view == herdr-collie.workspaces && (viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
-          "group": "inline@3"
-        },
-        {
-          "command": "herdr-collie.renameWorkspace",
-          "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == favoriteWorkspace)",
-          "group": "inline@1"
-        },
-        {
-          "command": "herdr-collie.closeWorkspace",
-          "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == favoriteWorkspace)",
-          "group": "inline@2"
-        },
-        {
           "command": "herdr-collie.openWorkspaceInNewWindow",
           "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == favoriteWorkspace || viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
           "group": "inline@0"
@@ -891,7 +861,37 @@
         {
           "command": "herdr-collie.createTab",
           "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == favoriteWorkspace || viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
-          "group": "inline@0"
+          "group": "inline@1"
+        },
+        {
+          "command": "herdr-collie.reviewWorktree",
+          "when": "view == herdr-collie.workspaces && (viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
+          "group": "inline@2"
+        },
+        {
+          "command": "herdr-collie.createPullRequestFromWorktree",
+          "when": "view == herdr-collie.workspaces && (viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
+          "group": "inline@3"
+        },
+        {
+          "command": "herdr-collie.mergeWorktree",
+          "when": "view == herdr-collie.workspaces && (viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
+          "group": "inline@4"
+        },
+        {
+          "command": "herdr-collie.removeWorktree",
+          "when": "view == herdr-collie.workspaces && (viewItem == worktreeWorkspace || viewItem == favoriteWorktreeWorkspace)",
+          "group": "inline@5"
+        },
+        {
+          "command": "herdr-collie.renameWorkspace",
+          "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == favoriteWorkspace)",
+          "group": "inline@2"
+        },
+        {
+          "command": "herdr-collie.closeWorkspace",
+          "when": "view == herdr-collie.workspaces && (viewItem == workspace || viewItem == favoriteWorkspace)",
+          "group": "inline@3"
         },
         {
           "command": "herdr-collie.closeTab",

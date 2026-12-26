@@ -27,6 +27,8 @@ export interface HerdrSnapshotPane {
     focused?: boolean;
     cwd?: string;
     foreground_cwd?: string;
+    agent?: string;
+    display_agent?: string;
     agent_status?: string;
     command?: string;
     name?: string;
@@ -41,7 +43,9 @@ export interface HerdrSnapshotAgent {
     id?: string;
     name?: string;
     agent?: string;
+    display_agent?: string;
     pane_id?: string;
+    workspace_id?: string;
     status?: string;
     agent_status?: string;
     blocked_kind?: string;
@@ -159,23 +163,44 @@ export function isSafeCliTargetId(id: unknown): id is string {
 }
 
 /**
+ * Resolves Herdr's base configuration directory across platforms:
+ * - Windows: %APPDATA%\herdr (falling back to ~/AppData/Roaming/herdr)
+ * - Unix: $XDG_CONFIG_HOME/herdr (falling back to ~/.config/herdr)
+ */
+export function getHerdrConfigDir(): string {
+    if (process.platform === 'win32') {
+        const appData = process.env['APPDATA']?.trim();
+        if (appData && path.win32.isAbsolute(appData)) {
+            return path.join(appData, 'herdr');
+        }
+        return path.join(os.homedir(), 'AppData', 'Roaming', 'herdr');
+    }
+    const xdgConfigHome = process.env['XDG_CONFIG_HOME']?.trim();
+    if (xdgConfigHome && path.posix.isAbsolute(xdgConfigHome)) {
+        return path.join(xdgConfigHome, 'herdr');
+    }
+    return path.join(os.homedir(), '.config', 'herdr');
+}
+
+/**
  * Resolves the socket path for a given session name.
  */
 export function getSessionSocketPath(sessionName?: string): string {
     const envSocketPath = process.env['HERDR_SOCKET_PATH'];
     const envSession = process.env['HERDR_SESSION'];
+    const configDir = getHerdrConfigDir();
     if (!sessionName || sessionName === 'default') {
         if (envSocketPath && (!sessionName || !envSession || envSession === 'default')) {
             return envSocketPath;
         }
-        return path.join(os.homedir(), '.config', 'herdr', 'herdr.sock');
+        return path.join(configDir, 'herdr.sock');
     }
     if (envSession === sessionName && envSocketPath) {
         return envSocketPath;
     }
     // Sanitize sessionName to prevent path traversal
     const safeSessionName = path.basename(sessionName).replace(/[^a-zA-Z0-9_-]/g, '_');
-    return path.join(os.homedir(), '.config', 'herdr', 'sessions', safeSessionName || 'default', 'herdr.sock');
+    return path.join(configDir, 'sessions', safeSessionName || 'default', 'herdr.sock');
 }
 
 export interface HerdrSocketClientEvents {
@@ -215,8 +240,13 @@ export const DEFAULT_HERDR_SUBSCRIPTIONS = [
     { type: 'pane.moved' },
     { type: 'pane.exited' },
     { type: 'pane.agent_detected' },
+    { type: 'pane.agent_status_changed' },
     { type: 'layout.updated' }
 ];
+
+export const LEGACY_HERDR_SUBSCRIPTIONS = DEFAULT_HERDR_SUBSCRIPTIONS.filter(
+    (sub) => sub.type !== 'pane.agent_status_changed'
+);
 
 export class HerdrSocketClient extends EventEmitter {
     private static readonly MAX_INITIAL_RETRIES = 3;
@@ -232,6 +262,7 @@ export class HerdrSocketClient extends EventEmitter {
     private _isConnected = false;
     private wasConnected = false;
     private recoveringFromDisconnect = false;
+    private subscribeFallbackAttempted = false;
     private lastErrorCode: string | undefined;
     private activeRequestCleanups: Set<() => void> = new Set();
     private inFlightSnapshotPromise: Promise<HerdrSessionSnapshot | null> | null = null;
@@ -298,6 +329,7 @@ export class HerdrSocketClient extends EventEmitter {
                 this._isConnected = true;
                 this.wasConnected = true;
                 this.recoveringFromDisconnect = false;
+                this.subscribeFallbackAttempted = false;
                 this.reconnectAttempts = 0;
                 this.lastErrorCode = undefined;
                 this.emit('connect');
@@ -421,6 +453,43 @@ export class HerdrSocketClient extends EventEmitter {
     }
 
     private handleMessage(message: any): void {
+        // Handle RPC response to events.subscribe requests without emitting a spurious event
+        if (message && typeof message === 'object' && (message.id === 'collie_sub' || message.id === 'collie_sub_fallback')) {
+            if (message.error) {
+                const errObj = message.error;
+                const errCode = typeof errObj === 'object' && errObj !== null && typeof errObj.code === 'string'
+                    ? errObj.code
+                    : '';
+                const errMsg = typeof errObj === 'string'
+                    ? (errObj || 'Herdr subscription error')
+                    : (typeof errObj?.message === 'string' && errObj.message
+                        ? errObj.message
+                        : (errCode || 'Herdr subscription error'));
+                const isUnsupportedTopic = message.id === 'collie_sub'
+                    && !this.subscribeFallbackAttempted
+                    && (
+                        /pane\.agent_status_changed|unknown\s+variant|unknown\s+(?:event|subscription)|unsupported\s+(?:event|subscription)|invalid\s+event\s+type/i.test(errMsg)
+                        || /^(?:unknown_event|unsupported_event|unknown_subscription|invalid_event_type)$/i.test(errCode.trim())
+                    );
+                if (isUnsupportedTopic && this.socket && !this.isDisposed) {
+                    this.subscribeFallbackAttempted = true;
+                    const activeSock = this.socket;
+                    const fallbackPayload = JSON.stringify({
+                        id: 'collie_sub_fallback',
+                        method: 'events.subscribe',
+                        params: { subscriptions: LEGACY_HERDR_SUBSCRIPTIONS }
+                    }) + '\n';
+                    activeSock.write(fallbackPayload, (err) => {
+                        if (err && !this.isDisposed && this.socket === activeSock) {
+                            this.emit('error', err);
+                        }
+                    });
+                    return;
+                }
+                this.emit('error', new Error(errMsg));
+            }
+            return;
+        }
         // Pushed event or broadcast notification invalidates cached snapshot state
         this.invalidateSnapshotCache();
         this.emit('event', message);
@@ -661,7 +730,7 @@ export class HerdrSocketClient extends EventEmitter {
      * Sends prompt to an agent via socket
      */
     public async sendAgentPrompt(agentIdOrPaneId: string, prompt: string): Promise<any> {
-        return await this.request('agent.prompt', { agent: agentIdOrPaneId, prompt });
+        return await this.request('agent.prompt', { target: agentIdOrPaneId, text: prompt });
     }
 
     /**
@@ -801,6 +870,7 @@ export class HerdrSocketClient extends EventEmitter {
         this._isConnected = false;
         this.wasConnected = false;
         this.recoveringFromDisconnect = false;
+        this.subscribeFallbackAttempted = false;
         this.removeAllListeners();
     }
 }

@@ -80,7 +80,7 @@
   "config.agentHUD.enableNotifications": "Show interactive notifications when an agent requires approval or completes a task",
   "config.agentHUD.autoVerifyDiagnostics": "Closed-loop verification when an agent finishes a task: 'prompt' (offer button to send remaining VS Code errors back), 'auto' (automatically send errors back up to max retries), or 'off'",
   "config.agentHUD.autoVerifyMaxRetries": "Maximum number of automatic diagnostic verification retries when 'agentHUD.autoVerifyDiagnostics' is set to 'auto'",
-  "config.defaultAgentCommand": "Default AI agent command to launch in worktrees (e.g. 'claude', 'agy', 'cursor-agent', 'gh copilot')",
+  "config.defaultAgentCommand": "Default AI agent command to launch in worktrees (e.g. 'claude', 'agy', 'cursor-agent', 'copilot')",
   "config.agentSortOrder": "Sort order for active agents in the Agents sidebar: 'grouped' (by workspace) or 'priority' (by urgency/attention queue)",
   "config.reviewChanges.viewMode": "Display mode for the Review Changes sidebar view: 'tree' (hierarchical compact folders) or 'flat' (flat file list)",
   "config.codeLens.enable": "Show inline CodeLens above test definitions and TODO comments to trigger AI agent assistance",

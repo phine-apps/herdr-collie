@@ -33,7 +33,7 @@ Stop context-switching between terminals or manually copying file paths. Superch
 
 ### 1. Smart Swarm & Git Worktree Isolation
 Parallelize AI agent tasks effortlessly without touching your active working directory or dealing with dirty working trees:
-- **One-Click Worktree Provisioning** (`Ctrl+Alt+H L`): Creates an isolated Git worktree on a new or existing branch, configures a dedicated Herdr workspace, launches the specified AI agent (`claude`, `agy`, `cursor-agent`, `gh copilot`, or custom CLI), and starts execution automatically.
+- **One-Click Worktree Provisioning** (`Ctrl+Alt+H L`): Creates an isolated Git worktree on a new or existing branch, configures a dedicated Herdr workspace, launches the specified AI agent (`claude`, `agy`, `cursor-agent`, `copilot`, or custom CLI), and starts execution automatically.
 - **Multi-Agent Swarm Playbooks** (`herdr-collie.launchSwarmPlaybook`): Launch **Best-of-N Parallel Candidates** (2–4 isolated worktree agents competing on the same task) or an **Implementer + Reviewer Duo** in side-by-side split panes.
 - **Parallel Worktree Conflict Radar** (`herdr-collie.showConflictRadar`): Scans active Git worktrees for overlapping file edits, surfacing Explorer badges (`!2`, `~2`), StatusBar warnings, cross-worktree diffs, and agent coordination alerts.
 - **Automatic Worktree Bootstrap (`.env` & Setup Command)**: Automatically copies configured untracked files (such as `.env` and `.env.local` via `herdr-collie.worktree.copyFiles`) from the main repository into newly created worktrees and optionally runs `herdr-collie.worktree.postCreateCommand` (e.g., `pnpm install --prefer-offline`).
@@ -102,8 +102,8 @@ Deep integration with VS Code's Source Control (SCM) view:
 ### 7. Herdr Sessions, Workspaces & Swarm Management
 Manage your Herdr environment directly from the **Herdr Sidebar Panel** (organized into **Sessions**, **Workspaces**, **Agents**, and **Review Changes** views):
 - **Sessions View**: View active and background Herdr sessions, switch active views with a single click, create new sessions (`+`), or delete custom sessions (`$(trash)`).
-- **Workspaces View**: Create, rename, delete, and focus Herdr workspaces, with instant Git Worktree integration and drag-and-drop reordering.
-- **Agents View**: Monitor live agents with status indicators (`🟢 Working`, `🟡 Waiting`, `⚪ Idle`, `🔴 Blocked`) and toggle sort order between **Grouped** (by workspace) and **Priority** (Attention Queue urgency) with one click (`$(list-ordered)`).
+- **Workspaces View**: Create, rename, delete, favorite/pin (`$(star-empty)` / `$(star-full)`), filter (`$(filter)`), and focus Herdr workspaces, with instant Git Worktree integration and drag-and-drop reordering.
+- **Agents View**: Monitor live agents with status indicators (`🟢 Working`, `🟡 Waiting`, `⚪ Idle`, `🔴 Blocked`), filter by keyword or status (`$(filter)`), and toggle sort order between **Grouped** (by workspace) and **Priority** (Attention Queue urgency) with one click (`$(list-ordered)`).
 - **Optimized Terminal UI**: Automatically suppresses Herdr's built-in TUI sidebar in the integrated terminal to avoid redundancy with VS Code's sidebar, maximizing code editing space.
 - **Workspace Trust (Restricted Mode) Support**: In untrusted workspaces, automatic daemon startup, workspace binding, terminal auto-restore, `postCreateCommand`, and Git/agent-modifying commands are safely disabled until you trust the folder.
 
@@ -164,6 +164,8 @@ Herdr Collie provides conflict-free 2-stroke chord shortcuts prefixed by `Ctrl +
 | **Select Review Target / Worktree** | `herdr-collie.selectReviewTarget` | View title / Palette | Switches Review Changes between current workspace and a worktree |
 | **Create PR / Integrate Worktree** | `herdr-collie.createPullRequestFromWorktree` | Inline / View title | Creates PR (`gh`), merges worktree, or sends failing CI checks |
 | **Manage Herdr Agent Integrations** | `herdr-collie.manageIntegrations` | View title / Palette | Installs, updates, or uninstalls Herdr agent hooks via GUI |
+| **Toggle Favorite Workspace** | `herdr-collie.toggleFavoriteWorkspace` | Inline `$(star-empty)` / Palette | Pins or unpins a workspace at the top of the Workspaces view |
+| **Filter Workspaces / Agents** | `herdr-collie.filterWorkspaces` / `herdr-collie.filterAgents` | View title `$(filter)` | Filters the Workspaces or Agents sidebar view (clear with `$(clear-all)`) |
 | **Open Workspace in New Window** | `herdr-collie.openWorkspaceInNewWindow` | Inline `$(link-external)` | Opens Herdr workspace / worktree in new VS Code window |
 | **Quick-Fix: Fix with Agent** | `herdr-collie.fixDiagnosticWithAgent` | `Cmd+.` / `Ctrl+.` | Delegates diagnostic error to agent via Lightbulb |
 | **CodeLens: Fix Test** | `herdr-collie.fixTestWithAgent` | Click CodeLens | Delegates failing test case to agent |
@@ -189,7 +191,7 @@ Herdr Collie provides conflict-free 2-stroke chord shortcuts prefixed by `Ctrl +
 
 - **Requirements**:
   - Visual Studio Code 1.93.0 or higher
-  - Herdr CLI available in your system `PATH`
+  - Herdr CLI available in your system `PATH` (Herdr 0.9.5+ recommended; legacy subscription fallback supported)
   - Git CLI installed (for Git Worktree and SCM integration)
   - GitHub CLI (`gh`, optional — enables creating worktrees from GitHub Issues, creating PRs, and sending failing PR checks to agents)
   - Agent integration installed via `herdr integration install <target>`
@@ -200,18 +202,18 @@ Herdr Collie provides conflict-free 2-stroke chord shortcuts prefixed by `Ctrl +
   - `herdr-collie.sessionName` (default: `"vscode"`, requires Workspace Trust):
     Session name used when launching Herdr from VS Code's integrated terminal.
   - `herdr-collie.defaultAgentCommand` (default: `"claude"`, requires Workspace Trust):
-    Default AI agent command used when launching agents in Git worktrees (`"claude"`, `"agy"`, `"cursor-agent"`, `"gh copilot"`, etc.).
+    Default AI agent command used when launching agents in Git worktrees (`"claude"`, `"agy"`, `"cursor-agent"`, `"copilot"`, etc.).
   - `herdr-collie.worktreeLocation` (default: `"sibling"`):
     Directory layout for Git worktrees (`"sibling"` creates `../<repo>-<branch>`, `".worktrees"` creates inside repository).
-  - `herdr-collie.worktree.copyFiles` (default: `[".env", ".env.local", ".env.development.local", ".env.test.local"]`):
+  - `herdr-collie.worktree.copyFiles` (default: `[".env", ".env.local", ".env.development.local", ".env.test.local"]`, requires Workspace Trust):
     Relative file paths automatically copied from the main repository into newly created Git worktrees if present.
-  - `herdr-collie.worktree.postCreateCommand` (default: `""`):
+  - `herdr-collie.worktree.postCreateCommand` (default: `""`, requires Workspace Trust):
     Optional shell command executed inside a newly created Git worktree right after provisioning (e.g., `"pnpm install --prefer-offline"`).
   - `herdr-collie.agentSortOrder` (default: `"grouped"`):
     Default sort order in the Agents view (`"grouped"` or `"priority"`).
   - `herdr-collie.agentHUD.enableNotifications` (default: `true`):
     Enables native interactive notifications when an agent enters waiting/blocked state.
-  - `herdr-collie.agentHUD.autoVerifyDiagnostics` (default: `"prompt"`):
+  - `herdr-collie.agentHUD.autoVerifyDiagnostics` (default: `"prompt"`, requires Workspace Trust):
     Closed-loop verification when an agent completes a task (`"prompt"`, `"auto"`, or `"off"`).
   - `herdr-collie.agentHUD.autoVerifyMaxRetries` (default: `2`):
     Maximum automatic diagnostic verification retries when `autoVerifyDiagnostics` is `"auto"`.

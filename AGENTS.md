@@ -151,10 +151,9 @@ src/
 
 ---
 
-## 5. Design Docs & Reusable Skills
+## 5. Design Docs & References
 
 - **Architecture & Living Docs**: Read `docs/architecture.md` and `AGENTS.md` as the single source of truth for system-level flows and invariants.
-- **Reusable Agent Skills**: Consult `.agent/skills/` (`bug-hunt-checklist`, `headless-vscode-testing`, `vscode-manifest-workflow`) for repeatable checklists.
 
 ---
 
