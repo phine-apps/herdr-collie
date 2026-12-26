@@ -193,8 +193,10 @@ describe('executors Unit Tests', () => {
             const origLcMessages = process.env['LC_MESSAGES'];
             const origLanguage = process.env['LANGUAGE'];
             const origLowerLcAll = process.env['lc_all'];
+            const origLowerLcCtype = process.env['lc_ctype'];
             process.env['LC_ALL'] = 'ja_JP.UTF-8';
             delete process.env['LC_CTYPE'];
+            process.env['lc_ctype'] = '';
             process.env['LC_MESSAGES'] = 'ja_JP.UTF-8';
             process.env['LANGUAGE'] = 'ja';
             process.env['lc_all'] = 'ja_JP.UTF-8';
@@ -204,6 +206,7 @@ describe('executors Unit Tests', () => {
                 const env = recordedCalls[0].options.env;
                 expect(env).to.not.have.property('LC_ALL');
                 expect(env).to.not.have.property('lc_all');
+                expect(env).to.not.have.property('lc_ctype');
                 expect(env.LC_CTYPE).to.equal('ja_JP.UTF-8');
                 expect(env.LC_MESSAGES).to.equal('C');
                 expect(env.LANGUAGE).to.equal('C');
@@ -213,6 +216,7 @@ describe('executors Unit Tests', () => {
                 if (origLcMessages !== undefined) process.env['LC_MESSAGES'] = origLcMessages; else delete process.env['LC_MESSAGES'];
                 if (origLanguage !== undefined) process.env['LANGUAGE'] = origLanguage; else delete process.env['LANGUAGE'];
                 if (origLowerLcAll !== undefined) process.env['lc_all'] = origLowerLcAll; else delete process.env['lc_all'];
+                if (origLowerLcCtype !== undefined) process.env['lc_ctype'] = origLowerLcCtype; else delete process.env['lc_ctype'];
             }
         });
 

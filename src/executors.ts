@@ -268,6 +268,8 @@ export async function runGitCmd(args: string[], cwd: string): Promise<string> {
             } else if (upper === 'LC_CTYPE') {
                 if (gitEnv[key]?.trim()) {
                     hasLcCtype = true;
+                } else {
+                    delete gitEnv[key];
                 }
             } else if (upper === 'LC_MESSAGES' || upper === 'LANGUAGE') {
                 delete gitEnv[key];

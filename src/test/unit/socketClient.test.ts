@@ -816,6 +816,17 @@ describe('HerdrSocketClient Unit Tests', function() {
                 expect(errors).to.have.lengthOf(1);
                 expect(errors[0].message).to.equal('Fallback failed');
                 expect(writtenPayloads).to.have.lengthOf(2);
+
+                // Reconnect resets fallback state and also triggers fallback on structured error.code (e.g. unknown_event)
+                fakeSocket.emit('connect');
+                expect(writtenPayloads).to.have.lengthOf(3);
+                fakeSocket.emit('data', Buffer.from(JSON.stringify({
+                    id: 'collie_sub',
+                    error: { code: 'unknown_event', message: 'invalid params' }
+                }) + '\n'));
+                expect(errors).to.have.lengthOf(1);
+                expect(writtenPayloads).to.have.lengthOf(4);
+                expect(writtenPayloads[3].id).to.equal('collie_sub_fallback');
             } finally {
                 client.dispose();
                 netModule.createConnection = origCreateConn;

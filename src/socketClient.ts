@@ -457,14 +457,20 @@ export class HerdrSocketClient extends EventEmitter {
         if (message && typeof message === 'object' && (message.id === 'collie_sub' || message.id === 'collie_sub_fallback')) {
             if (message.error) {
                 const errObj = message.error;
+                const errCode = typeof errObj === 'object' && errObj !== null && typeof errObj.code === 'string'
+                    ? errObj.code
+                    : '';
                 const errMsg = typeof errObj === 'string'
                     ? (errObj || 'Herdr subscription error')
                     : (typeof errObj?.message === 'string' && errObj.message
                         ? errObj.message
-                        : (typeof errObj?.code === 'string' && errObj.code ? errObj.code : 'Herdr subscription error'));
+                        : (errCode || 'Herdr subscription error'));
                 const isUnsupportedTopic = message.id === 'collie_sub'
                     && !this.subscribeFallbackAttempted
-                    && /pane\.agent_status_changed|unknown\s+variant|unknown\s+(?:event|subscription)|unsupported\s+(?:event|subscription)|invalid\s+event\s+type/i.test(errMsg);
+                    && (
+                        /pane\.agent_status_changed|unknown\s+variant|unknown\s+(?:event|subscription)|unsupported\s+(?:event|subscription)|invalid\s+event\s+type/i.test(errMsg)
+                        || /^(?:unknown_event|unsupported_event|unknown_subscription|invalid_event_type)$/i.test(errCode.trim())
+                    );
                 if (isUnsupportedTopic && this.socket && !this.isDisposed) {
                     this.subscribeFallbackAttempted = true;
                     const activeSock = this.socket;
