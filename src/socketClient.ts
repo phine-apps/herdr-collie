@@ -165,15 +165,15 @@ export function isSafeCliTargetId(id: unknown): id is string {
  */
 export function getHerdrConfigDir(): string {
     if (process.platform === 'win32') {
-        const appData = process.env['APPDATA'];
-        if (appData && appData.trim()) {
-            return path.join(appData.trim(), 'herdr');
+        const appData = process.env['APPDATA']?.trim();
+        if (appData && path.win32.isAbsolute(appData)) {
+            return path.join(appData, 'herdr');
         }
         return path.join(os.homedir(), 'AppData', 'Roaming', 'herdr');
     }
-    const xdgConfigHome = process.env['XDG_CONFIG_HOME'];
-    if (xdgConfigHome && xdgConfigHome.trim()) {
-        return path.join(xdgConfigHome.trim(), 'herdr');
+    const xdgConfigHome = process.env['XDG_CONFIG_HOME']?.trim();
+    if (xdgConfigHome && path.posix.isAbsolute(xdgConfigHome)) {
+        return path.join(xdgConfigHome, 'herdr');
     }
     return path.join(os.homedir(), '.config', 'herdr');
 }
@@ -240,6 +240,10 @@ export const DEFAULT_HERDR_SUBSCRIPTIONS = [
     { type: 'layout.updated' }
 ];
 
+export const LEGACY_HERDR_SUBSCRIPTIONS = DEFAULT_HERDR_SUBSCRIPTIONS.filter(
+    (sub) => sub.type !== 'pane.agent_status_changed'
+);
+
 export class HerdrSocketClient extends EventEmitter {
     private static readonly MAX_INITIAL_RETRIES = 3;
     private static readonly MAX_DISCONNECT_RETRIES = 8;
@@ -254,6 +258,7 @@ export class HerdrSocketClient extends EventEmitter {
     private _isConnected = false;
     private wasConnected = false;
     private recoveringFromDisconnect = false;
+    private subscribeFallbackAttempted = false;
     private lastErrorCode: string | undefined;
     private activeRequestCleanups: Set<() => void> = new Set();
     private inFlightSnapshotPromise: Promise<HerdrSessionSnapshot | null> | null = null;
@@ -320,6 +325,7 @@ export class HerdrSocketClient extends EventEmitter {
                 this._isConnected = true;
                 this.wasConnected = true;
                 this.recoveringFromDisconnect = false;
+                this.subscribeFallbackAttempted = false;
                 this.reconnectAttempts = 0;
                 this.lastErrorCode = undefined;
                 this.emit('connect');
@@ -443,8 +449,8 @@ export class HerdrSocketClient extends EventEmitter {
     }
 
     private handleMessage(message: any): void {
-        // Handle RPC response to the initial events.subscribe request without emitting a spurious event
-        if (message && typeof message === 'object' && message.id === 'collie_sub') {
+        // Handle RPC response to events.subscribe requests without emitting a spurious event
+        if (message && typeof message === 'object' && (message.id === 'collie_sub' || message.id === 'collie_sub_fallback')) {
             if (message.error) {
                 const errObj = message.error;
                 const errMsg = typeof errObj === 'string'
@@ -452,6 +458,24 @@ export class HerdrSocketClient extends EventEmitter {
                     : (typeof errObj?.message === 'string' && errObj.message
                         ? errObj.message
                         : (typeof errObj?.code === 'string' && errObj.code ? errObj.code : 'Herdr subscription error'));
+                const isUnsupportedTopic = message.id === 'collie_sub'
+                    && !this.subscribeFallbackAttempted
+                    && /pane\.agent_status_changed|unknown\s+variant|unknown\s+(?:event|subscription)|unsupported\s+(?:event|subscription)|invalid\s+event\s+type/i.test(errMsg);
+                if (isUnsupportedTopic && this.socket && !this.isDisposed) {
+                    this.subscribeFallbackAttempted = true;
+                    const activeSock = this.socket;
+                    const fallbackPayload = JSON.stringify({
+                        id: 'collie_sub_fallback',
+                        method: 'events.subscribe',
+                        params: { subscriptions: LEGACY_HERDR_SUBSCRIPTIONS }
+                    }) + '\n';
+                    activeSock.write(fallbackPayload, (err) => {
+                        if (err && !this.isDisposed && this.socket === activeSock) {
+                            this.emit('error', err);
+                        }
+                    });
+                    return;
+                }
                 this.emit('error', new Error(errMsg));
             }
             return;
@@ -836,6 +860,7 @@ export class HerdrSocketClient extends EventEmitter {
         this._isConnected = false;
         this.wasConnected = false;
         this.recoveringFromDisconnect = false;
+        this.subscribeFallbackAttempted = false;
         this.removeAllListeners();
     }
 }

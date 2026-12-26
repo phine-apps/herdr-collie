@@ -255,12 +255,29 @@ export const GIT_CMD_TIMEOUT_MS = 60_000;
 // -----------------------------------------------------------------------------
 export async function runGitCmd(args: string[], cwd: string): Promise<string> {
     return new Promise((resolve, reject) => {
-        const gitEnv: NodeJS.ProcessEnv = {
-            ...process.env,
-            LC_MESSAGES: 'C',
-            LANGUAGE: 'C'
-        };
-        delete gitEnv['LC_ALL'];
+        const gitEnv: NodeJS.ProcessEnv = { ...process.env };
+        let inheritedLcAll: string | undefined;
+        let hasLcCtype = false;
+        for (const key of Object.keys(gitEnv)) {
+            const upper = key.toUpperCase();
+            if (upper === 'LC_ALL') {
+                if (!inheritedLcAll && gitEnv[key]?.trim()) {
+                    inheritedLcAll = gitEnv[key];
+                }
+                delete gitEnv[key];
+            } else if (upper === 'LC_CTYPE') {
+                if (gitEnv[key]?.trim()) {
+                    hasLcCtype = true;
+                }
+            } else if (upper === 'LC_MESSAGES' || upper === 'LANGUAGE') {
+                delete gitEnv[key];
+            }
+        }
+        if (!hasLcCtype && inheritedLcAll) {
+            gitEnv['LC_CTYPE'] = inheritedLcAll;
+        }
+        gitEnv['LC_MESSAGES'] = 'C';
+        gitEnv['LANGUAGE'] = 'C';
         cp.execFile(
             'git',
             args,

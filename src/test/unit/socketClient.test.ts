@@ -403,16 +403,22 @@ describe('HerdrSocketClient Unit Tests', function() {
             expect(result).to.equal(path.join(os.homedir(), '.config', 'herdr', 'sessions', 'malicious', 'herdr.sock'));
         });
 
-        it('honors XDG_CONFIG_HOME on Unix and APPDATA on Windows', () => {
+        it('honors XDG_CONFIG_HOME on Unix and APPDATA on Windows and ignores relative paths', () => {
             Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' });
             process.env['XDG_CONFIG_HOME'] = '/xdg/config';
             expect(getSessionSocketPath()).to.equal(path.join('/xdg/config', 'herdr', 'herdr.sock'));
             expect(getSessionSocketPath('vscode')).to.equal(path.join('/xdg/config', 'herdr', 'sessions', 'vscode', 'herdr.sock'));
 
+            process.env['XDG_CONFIG_HOME'] = 'relative/xdg';
+            expect(getSessionSocketPath()).to.equal(path.join(os.homedir(), '.config', 'herdr', 'herdr.sock'));
+
             Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' });
             process.env['APPDATA'] = 'C:\\Users\\dev\\AppData\\Roaming';
             expect(getSessionSocketPath()).to.equal(path.join('C:\\Users\\dev\\AppData\\Roaming', 'herdr', 'herdr.sock'));
             expect(getSessionSocketPath('vscode')).to.equal(path.join('C:\\Users\\dev\\AppData\\Roaming', 'herdr', 'sessions', 'vscode', 'herdr.sock'));
+
+            process.env['APPDATA'] = 'relative\\appdata';
+            expect(getSessionSocketPath()).to.equal(path.join(os.homedir(), 'AppData', 'Roaming', 'herdr', 'herdr.sock'));
         });
     });
 
@@ -750,6 +756,66 @@ describe('HerdrSocketClient Unit Tests', function() {
                 }) + '\n'));
                 expect(events).to.have.lengthOf(1);
                 expect(events[0].event).to.equal('pane.agent_status_changed');
+            } finally {
+                client.dispose();
+                netModule.createConnection = origCreateConn;
+            }
+        });
+
+        it('falls back to legacy events.subscribe without pane.agent_status_changed when older servers reject the topic', () => {
+            const { EventEmitter } = require('events');
+            const netModule = require('net');
+            const origCreateConn = netModule.createConnection;
+            const writtenPayloads: any[] = [];
+            const fakeSocket: any = new EventEmitter();
+            fakeSocket.destroy = () => {};
+            fakeSocket.write = (data: string, cb?: (err?: Error) => void) => {
+                writtenPayloads.push(JSON.parse(data.trim()));
+                cb?.();
+                return true;
+            };
+            netModule.createConnection = () => fakeSocket;
+
+            const client = HerdrSocketClient.fromSocketPath(path.join(getTestSocketDir(), 'sub-fallback.sock'));
+            const events: any[] = [];
+            const errors: Error[] = [];
+            client.on('event', (ev) => events.push(ev));
+            client.on('error', (err) => errors.push(err));
+
+            try {
+                client.connect();
+                fakeSocket.emit('connect');
+                expect(writtenPayloads).to.have.lengthOf(1);
+                expect(writtenPayloads[0].id).to.equal('collie_sub');
+                expect(writtenPayloads[0].params.subscriptions).to.deep.include({ type: 'pane.agent_status_changed' });
+
+                // Older Herdr server rejects pane.agent_status_changed -> client silently retries without it
+                fakeSocket.emit('data', Buffer.from(JSON.stringify({
+                    id: 'collie_sub',
+                    error: { code: 'invalid_params', message: 'unknown variant `pane.agent_status_changed`' }
+                }) + '\n'));
+                expect(errors).to.have.lengthOf(0);
+                expect(events).to.have.lengthOf(0);
+                expect(writtenPayloads).to.have.lengthOf(2);
+                expect(writtenPayloads[1].id).to.equal('collie_sub_fallback');
+                expect(writtenPayloads[1].params.subscriptions).to.not.deep.include({ type: 'pane.agent_status_changed' });
+
+                // Fallback ack succeeds cleanly without emitting event/error
+                fakeSocket.emit('data', Buffer.from(JSON.stringify({
+                    id: 'collie_sub_fallback',
+                    result: { subscribed: true }
+                }) + '\n'));
+                expect(errors).to.have.lengthOf(0);
+                expect(events).to.have.lengthOf(0);
+
+                // If fallback also fails, error is surfaced (and no infinite retry loop)
+                fakeSocket.emit('data', Buffer.from(JSON.stringify({
+                    id: 'collie_sub_fallback',
+                    error: { code: 'internal_error', message: 'Fallback failed' }
+                }) + '\n'));
+                expect(errors).to.have.lengthOf(1);
+                expect(errors[0].message).to.equal('Fallback failed');
+                expect(writtenPayloads).to.have.lengthOf(2);
             } finally {
                 client.dispose();
                 netModule.createConnection = origCreateConn;

@@ -187,24 +187,32 @@ describe('executors Unit Tests', () => {
             expect(recordedCalls[0].options.cwd).to.equal('/repo');
         });
 
-        it('forces English Git messages by stripping LC_ALL and setting LC_MESSAGES=C and LANGUAGE=C', async () => {
+        it('forces English Git messages by stripping LC_ALL and setting LC_MESSAGES=C and LANGUAGE=C while preserving LC_CTYPE', async () => {
             const origLcAll = process.env['LC_ALL'];
+            const origLcCtype = process.env['LC_CTYPE'];
             const origLcMessages = process.env['LC_MESSAGES'];
             const origLanguage = process.env['LANGUAGE'];
+            const origLowerLcAll = process.env['lc_all'];
             process.env['LC_ALL'] = 'ja_JP.UTF-8';
+            delete process.env['LC_CTYPE'];
             process.env['LC_MESSAGES'] = 'ja_JP.UTF-8';
             process.env['LANGUAGE'] = 'ja';
+            process.env['lc_all'] = 'ja_JP.UTF-8';
             try {
                 mockStdout = '';
                 await runGitCmd(['status'], '/repo');
                 const env = recordedCalls[0].options.env;
                 expect(env).to.not.have.property('LC_ALL');
+                expect(env).to.not.have.property('lc_all');
+                expect(env.LC_CTYPE).to.equal('ja_JP.UTF-8');
                 expect(env.LC_MESSAGES).to.equal('C');
                 expect(env.LANGUAGE).to.equal('C');
             } finally {
                 if (origLcAll !== undefined) process.env['LC_ALL'] = origLcAll; else delete process.env['LC_ALL'];
+                if (origLcCtype !== undefined) process.env['LC_CTYPE'] = origLcCtype; else delete process.env['LC_CTYPE'];
                 if (origLcMessages !== undefined) process.env['LC_MESSAGES'] = origLcMessages; else delete process.env['LC_MESSAGES'];
                 if (origLanguage !== undefined) process.env['LANGUAGE'] = origLanguage; else delete process.env['LANGUAGE'];
+                if (origLowerLcAll !== undefined) process.env['lc_all'] = origLowerLcAll; else delete process.env['lc_all'];
             }
         });
 
