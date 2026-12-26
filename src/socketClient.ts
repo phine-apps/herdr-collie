@@ -27,6 +27,8 @@ export interface HerdrSnapshotPane {
     focused?: boolean;
     cwd?: string;
     foreground_cwd?: string;
+    agent?: string;
+    display_agent?: string;
     agent_status?: string;
     command?: string;
     name?: string;
@@ -41,7 +43,9 @@ export interface HerdrSnapshotAgent {
     id?: string;
     name?: string;
     agent?: string;
+    display_agent?: string;
     pane_id?: string;
+    workspace_id?: string;
     status?: string;
     agent_status?: string;
     blocked_kind?: string;

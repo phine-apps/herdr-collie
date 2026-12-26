@@ -318,14 +318,23 @@ describe('parsers Unit Tests', () => {
                 agents: [],
                 panes: [
                     { pane_id: 'p-1', name: 'Worker', agent_status: 'idle' },
-                    { pane_id: 'p-2', agent_status: 'unknown' }
+                    { pane_id: 'p-2', agent_status: 'unknown' },
+                    { pane_id: 'w1:p3', workspace_id: 'w1', display_agent: 'Claude Code', agent: 'claude', agent_status: 'working' },
+                    { pane_id: 'w1:p4', workspace_id: 'w1', name: '', agent: 'codex', agent_status: 'blocked' }
                 ]
             };
             const result = parseSnapshotAgents(snapshot);
-            expect(result).to.have.lengthOf(1);
+            expect(result).to.have.lengthOf(3);
             expect(result[0].id).to.equal('p-1');
+            expect(result[0].name).to.equal('Worker');
             expect(result[0].status).to.equal('idle');
             expect(result[0].statusIcon).to.equal('🟡');
+            expect(result[1].id).to.equal('w1:p3');
+            expect(result[1].name).to.equal('Claude Code');
+            expect(result[1].isWorking).to.be.true;
+            expect(result[2].id).to.equal('w1:p4');
+            expect(result[2].name).to.equal('codex');
+            expect(result[2].isBlocked).to.be.true;
         });
 
         it('resolves workspaceLabel and workspaceCwd in snapshot agents from snapshot.workspaces', () => {

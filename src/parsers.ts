@@ -612,8 +612,12 @@ export function parseSnapshotAgents(
         rawAgents = panes
             .filter(p => p.agent_status && p.agent_status !== 'unknown')
             .map(p => ({
+                pane_id: p.pane_id,
                 id: p.pane_id,
-                name: p.name || p.pane_id,
+                name: firstNonEmptyString(p.name, p.display_agent, p.agent, p.pane_id),
+                display_agent: p.display_agent,
+                agent: p.agent,
+                agent_status: p.agent_status,
                 status: p.agent_status,
                 workspace_id: p.workspace_id
             }));
