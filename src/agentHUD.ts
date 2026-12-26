@@ -363,6 +363,15 @@ export class AgentHUD implements vscode.Disposable {
         return extractCleanOutputSummary(raw.replace(/[\r\n]+/g, ' '), 120);
     }
 
+    private firstNonEmptyString(...candidates: unknown[]): string | undefined {
+        for (const candidate of candidates) {
+            if (typeof candidate === 'string' && candidate.trim().length > 0) {
+                return candidate.trim();
+            }
+        }
+        return undefined;
+    }
+
     private handleSocketEvent(rawEvent: unknown): void {
         if (!rawEvent || typeof rawEvent !== 'object' || Array.isArray(rawEvent)) return;
         const envelope = rawEvent as Record<string, unknown>;
@@ -370,12 +379,11 @@ export class AgentHUD implements vscode.Disposable {
             ? (envelope.data as Record<string, unknown>)
             : undefined;
         const event: Record<string, unknown> = nestedData ? { ...envelope, ...nestedData } : envelope;
-        const eventKind = typeof envelope.event === 'string'
-            ? envelope.event
-            : (typeof event.type === 'string' ? event.type : undefined);
-        const agentStatus = typeof event.agent_status === 'string'
-            ? event.agent_status
-            : (typeof event.status === 'string' ? event.status : undefined);
+        const eventKind = this.firstNonEmptyString(envelope.event, envelope.type, nestedData?.type);
+        const isAgentEventKind = Boolean(eventKind && /^(?:agent[._]|pane[._]agent[._])/i.test(eventKind));
+        const explicitAgentStatus = this.firstNonEmptyString(nestedData?.agent_status, envelope.agent_status);
+        const agentStatus = explicitAgentStatus
+            ?? (isAgentEventKind ? this.firstNonEmptyString(nestedData?.status, envelope.status) : undefined);
         const classified = agentStatus ? classifyAgentStatus(agentStatus) : undefined;
         const isBlockedEvent = eventKind === 'agent.blocked' || classified?.statusType === 'blocked';
         const isErrorEvent = !isBlockedEvent && (eventKind === 'agent.error' || classified?.statusType === 'error');
@@ -383,18 +391,28 @@ export class AgentHUD implements vscode.Disposable {
             return;
         }
 
-        const rawId = event.pane_id ?? event.id ?? event.agent;
-        const agentId = typeof rawId === 'string' ? rawId : undefined;
+        const agentId = nestedData
+            ? this.firstNonEmptyString(nestedData.pane_id, nestedData.agent_id, nestedData.id, nestedData.agent, envelope.pane_id, envelope.agent)
+            : this.firstNonEmptyString(envelope.pane_id, envelope.agent_id, envelope.id, envelope.agent);
         if (!agentId) return;
 
-        const agentName = typeof event.name === 'string'
-            ? event.name
-            : (typeof event.display_agent === 'string'
-                ? event.display_agent
-                : (typeof event.agent === 'string' ? event.agent : agentId));
+        const agentName = this.firstNonEmptyString(
+            nestedData?.name,
+            envelope.name,
+            nestedData?.display_agent,
+            envelope.display_agent,
+            nestedData?.agent,
+            envelope.agent
+        ) ?? agentId;
         const prev = this.previousAgentStates.get(agentId);
-        const rawWs = event.workspace_id ?? event.workspaceId ?? event.workspace;
-        const workspaceId = typeof rawWs === 'string' ? rawWs : prev?.workspaceId;
+        const workspaceId = this.firstNonEmptyString(
+            nestedData?.workspace_id,
+            nestedData?.workspaceId,
+            nestedData?.workspace,
+            envelope.workspace_id,
+            envelope.workspaceId,
+            envelope.workspace
+        ) ?? prev?.workspaceId;
         const rawOut = event.last_output ?? event.latest_output ?? event.summary ?? event.last_line ?? event.message;
         const latestOutput = typeof rawOut === 'string' ? extractCleanOutputSummary(rawOut) : prev?.latestOutput;
         const statusMessage = this.parseSocketStatusMessage(event);

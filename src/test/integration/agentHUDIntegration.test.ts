@@ -506,9 +506,9 @@ describe('Agent Attention HUD & Real-time Socket Integration Tests (H-01 ~ H-05,
 
         const promptCalls = receivedCommands.filter(c => c.method === 'agent.prompt');
         expect(promptCalls.length).to.equal(1);
-        expect(promptCalls[0].params.agent).to.equal('agent-1');
-        expect(promptCalls[0].params.prompt).to.include('Type string is not assignable to number');
-        expect(promptCalls[0].params.prompt).to.include('Missing return statement');
+        expect(promptCalls[0].params.target).to.equal('agent-1');
+        expect(promptCalls[0].params.text).to.include('Type string is not assignable to number');
+        expect(promptCalls[0].params.text).to.include('Missing return statement');
 
         hud.dispose();
         client.dispose();
@@ -540,7 +540,8 @@ describe('Agent Attention HUD & Real-time Socket Integration Tests (H-01 ~ H-05,
         expect(hud.getAutoVerifyRetryCount('agent-1')).to.equal(1);
         let promptCalls = receivedCommands.filter(c => c.method === 'agent.prompt');
         expect(promptCalls.length).to.equal(1);
-        expect(promptCalls[0].params.prompt).to.include('[Auto-Verify Loop 1/2]');
+        expect(promptCalls[0].params.target).to.equal('agent-1');
+        expect(promptCalls[0].params.text).to.include('[Auto-Verify Loop 1/2]');
 
         // Agent resumes working, then finishes 2nd time with error still present (should trigger Auto-Verify 2/2)
         currentMockAgents = [{ id: 'agent-1', name: 'Claude-Worker', status: 'running', workspace_id: 'ws-1' }];
@@ -552,7 +553,8 @@ describe('Agent Attention HUD & Real-time Socket Integration Tests (H-01 ~ H-05,
         expect(hud.getAutoVerifyRetryCount('agent-1')).to.equal(2);
         promptCalls = receivedCommands.filter(c => c.method === 'agent.prompt');
         expect(promptCalls.length).to.equal(2);
-        expect(promptCalls[1].params.prompt).to.include('[Auto-Verify Loop 2/2]');
+        expect(promptCalls[1].params.target).to.equal('agent-1');
+        expect(promptCalls[1].params.text).to.include('[Auto-Verify Loop 2/2]');
 
         // Agent resumes working, then finishes 3rd time with error STILL present -> circuit breaker trips!
         mockState.warningMessageResponse = 'Dismiss';
