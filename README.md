@@ -191,7 +191,7 @@ Herdr Collie provides conflict-free 2-stroke chord shortcuts prefixed by `Ctrl +
 
 - **Requirements**:
   - Visual Studio Code 1.93.0 or higher
-  - Herdr CLI available in your system `PATH`
+  - Herdr CLI available in your system `PATH` (Herdr 0.9.5+ recommended; legacy subscription fallback supported)
   - Git CLI installed (for Git Worktree and SCM integration)
   - GitHub CLI (`gh`, optional — enables creating worktrees from GitHub Issues, creating PRs, and sending failing PR checks to agents)
   - Agent integration installed via `herdr integration install <target>`
