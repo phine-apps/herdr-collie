@@ -362,14 +362,18 @@ describe('HerdrSocketClient Unit Tests', function() {
             }
         });
 
+        const expectedDefaultConfigDir = () => process.platform === 'win32'
+            ? path.join(os.homedir(), 'AppData', 'Roaming', 'herdr')
+            : path.join(os.homedir(), '.config', 'herdr');
+
         it('resolves default socket path when no session or default is provided', () => {
-            const expected = path.join(os.homedir(), '.config', 'herdr', 'herdr.sock');
+            const expected = path.join(expectedDefaultConfigDir(), 'herdr.sock');
             expect(getSessionSocketPath()).to.equal(expected);
             expect(getSessionSocketPath('default')).to.equal(expected);
         });
 
         it('resolves named session socket path', () => {
-            const expected = path.join(os.homedir(), '.config', 'herdr', 'sessions', 'vscode', 'herdr.sock');
+            const expected = path.join(expectedDefaultConfigDir(), 'sessions', 'vscode', 'herdr.sock');
             expect(getSessionSocketPath('vscode')).to.equal(expected);
         });
 
@@ -383,7 +387,7 @@ describe('HerdrSocketClient Unit Tests', function() {
             process.env['HERDR_SESSION'] = 'test-session';
             expect(getSessionSocketPath('test-session')).to.equal('/custom/path/to/herdr.sock');
             // But if asking for different session, resolves that session's path
-            expect(getSessionSocketPath('other-session')).to.equal(path.join(os.homedir(), '.config', 'herdr', 'sessions', 'other-session', 'herdr.sock'));
+            expect(getSessionSocketPath('other-session')).to.equal(path.join(expectedDefaultConfigDir(), 'sessions', 'other-session', 'herdr.sock'));
         });
 
         it('honors HERDR_SOCKET_PATH for explicit "default" session when HERDR_SESSION is unset or default', () => {
@@ -394,13 +398,13 @@ describe('HerdrSocketClient Unit Tests', function() {
             expect(getSessionSocketPath('default')).to.equal('/custom/path/to/herdr.sock');
 
             process.env['HERDR_SESSION'] = 'other-session';
-            expect(getSessionSocketPath('default')).to.equal(path.join(os.homedir(), '.config', 'herdr', 'herdr.sock'));
+            expect(getSessionSocketPath('default')).to.equal(path.join(expectedDefaultConfigDir(), 'herdr.sock'));
         });
 
         it('sanitizes malicious session names to prevent directory traversal', () => {
             const result = getSessionSocketPath('../../tmp/malicious');
             expect(result).to.not.include('..');
-            expect(result).to.equal(path.join(os.homedir(), '.config', 'herdr', 'sessions', 'malicious', 'herdr.sock'));
+            expect(result).to.equal(path.join(expectedDefaultConfigDir(), 'sessions', 'malicious', 'herdr.sock'));
         });
 
         it('honors XDG_CONFIG_HOME on Unix and APPDATA on Windows and ignores relative paths', () => {
