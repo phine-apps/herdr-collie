@@ -539,10 +539,14 @@ export function createTerminalBridge(
 
         const envOverrides: { [key: string]: string | null | undefined } = {
             HERDR_WORKSPACE: null,
+            HERDR_WORKSPACE_ID: null,
+            HERDR_TAB_ID: null,
             HERDR_PANE_ID: null,
             HERDR_PANE: null,
             HERDR_AGENT: null,
             HERDR_SESSION: null,
+            HERDR_SOCKET_PATH: null,
+            HERDR_ENV: null,
             ...(process.env['HERDR_CONFIG_PATH'] ? { HERDR_CONFIG_PATH: process.env['HERDR_CONFIG_PATH'] } : {})
         };
 

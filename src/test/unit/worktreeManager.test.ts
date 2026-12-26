@@ -178,6 +178,39 @@ describe('worktreeManager Unit Tests', () => {
             expect(commands).to.include('');
             expect(commands).to.include('CUSTOM');
         });
+
+        it('detects standalone copilot CLI and falls back to legacy gh copilot when standalone is unavailable', async () => {
+            // 1. Standalone `copilot` installed
+            (cp as any).execFile = (file: string, args: string[], optionsOrCallback?: any, callback?: any) => {
+                const cb = typeof optionsOrCallback === 'function' ? optionsOrCallback : callback;
+                if ((file === 'which' || file === 'where') && args?.[0] === 'copilot') {
+                    cb(null, '/usr/local/bin/copilot', '');
+                } else {
+                    cb(new Error('not found'), '', '');
+                }
+                return {} as any;
+            };
+            const standaloneOpts = await getInstalledAgentOptions();
+            const copilotStandalone = standaloneOpts.find(o => o.agentKind === 'copilot');
+            expect(copilotStandalone).to.exist;
+            expect(copilotStandalone?.cmd).to.equal('copilot');
+
+            // 2. Only legacy `gh copilot` installed (must clear agentKind so native `--kind copilot` does not run)
+            (cp as any).execFile = (file: string, args: string[], optionsOrCallback?: any, callback?: any) => {
+                const cb = typeof optionsOrCallback === 'function' ? optionsOrCallback : callback;
+                if (file === 'gh' && args?.[0] === 'copilot') {
+                    cb(null, 'GitHub Copilot CLI', '');
+                } else {
+                    cb(new Error('not found'), '', '');
+                }
+                return {} as any;
+            };
+            const legacyOpts = await getInstalledAgentOptions();
+            const copilotLegacy = legacyOpts.find(o => o.cmd === 'gh copilot');
+            expect(copilotLegacy).to.exist;
+            expect(copilotLegacy?.cmd).to.equal('gh copilot');
+            expect(copilotLegacy?.agentKind).to.be.undefined;
+        });
     });
 
     describe('validateBranchName', () => {
@@ -1486,6 +1519,8 @@ describe('worktreeManager Unit Tests', () => {
                 mockVscode.window.showQuickPick = origShowQuickPick;
                 if (origWorkspaceFolders) {
                     Object.defineProperty(mockVscode.workspace, 'workspaceFolders', origWorkspaceFolders);
+                } else {
+                    delete (mockVscode.workspace as any).workspaceFolders;
                 }
                 fs.rmSync(tempDir, { recursive: true, force: true });
             }

@@ -365,11 +365,20 @@ export class AgentHUD implements vscode.Disposable {
 
     private handleSocketEvent(rawEvent: unknown): void {
         if (!rawEvent || typeof rawEvent !== 'object' || Array.isArray(rawEvent)) return;
-        const event = rawEvent as Record<string, unknown>;
-        const agentStatus = typeof event.agent_status === 'string' ? event.agent_status : undefined;
+        const envelope = rawEvent as Record<string, unknown>;
+        const nestedData = envelope.data && typeof envelope.data === 'object' && !Array.isArray(envelope.data)
+            ? (envelope.data as Record<string, unknown>)
+            : undefined;
+        const event: Record<string, unknown> = nestedData ? { ...envelope, ...nestedData } : envelope;
+        const eventKind = typeof envelope.event === 'string'
+            ? envelope.event
+            : (typeof event.type === 'string' ? event.type : undefined);
+        const agentStatus = typeof event.agent_status === 'string'
+            ? event.agent_status
+            : (typeof event.status === 'string' ? event.status : undefined);
         const classified = agentStatus ? classifyAgentStatus(agentStatus) : undefined;
-        const isBlockedEvent = event.event === 'agent.blocked' || classified?.statusType === 'blocked';
-        const isErrorEvent = !isBlockedEvent && (event.event === 'agent.error' || classified?.statusType === 'error');
+        const isBlockedEvent = eventKind === 'agent.blocked' || classified?.statusType === 'blocked';
+        const isErrorEvent = !isBlockedEvent && (eventKind === 'agent.error' || classified?.statusType === 'error');
         if (!isBlockedEvent && !isErrorEvent) {
             return;
         }
@@ -378,7 +387,11 @@ export class AgentHUD implements vscode.Disposable {
         const agentId = typeof rawId === 'string' ? rawId : undefined;
         if (!agentId) return;
 
-        const agentName = typeof event.name === 'string' ? event.name : agentId;
+        const agentName = typeof event.name === 'string'
+            ? event.name
+            : (typeof event.display_agent === 'string'
+                ? event.display_agent
+                : (typeof event.agent === 'string' ? event.agent : agentId));
         const prev = this.previousAgentStates.get(agentId);
         const rawWs = event.workspace_id ?? event.workspaceId ?? event.workspace;
         const workspaceId = typeof rawWs === 'string' ? rawWs : prev?.workspaceId;

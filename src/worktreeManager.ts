@@ -60,13 +60,15 @@ export interface AgentOptionItem {
     agentKind?: string;
     integrationTarget?: string;
     checkCmd?: { binary: string; args?: string[] };
+    fallbackCheckCmd?: { binary: string; args?: string[] };
+    fallbackCmd?: string;
 }
 
 export const SUPPORTED_AGENT_DEFINITIONS: AgentOptionItem[] = [
     { label: '$(hubot) Claude Code', description: 'claude', cmd: 'claude', agentKind: 'claude', integrationTarget: 'claude', checkCmd: { binary: 'claude' } },
     { label: '$(hubot) Antigravity CLI', description: 'agy', cmd: 'agy', agentKind: 'agy', integrationTarget: 'antigravity-cli', checkCmd: { binary: 'agy' } },
     { label: '$(hubot) Cursor Agent', description: 'cursor-agent', cmd: 'cursor-agent', agentKind: 'cursor', integrationTarget: 'cursor', checkCmd: { binary: 'cursor-agent' } },
-    { label: '$(hubot) GitHub Copilot CLI', description: 'gh copilot', cmd: 'gh copilot', agentKind: 'copilot', integrationTarget: 'copilot', checkCmd: { binary: 'gh', args: ['copilot', '--help'] } },
+    { label: '$(hubot) GitHub Copilot CLI', description: 'copilot', cmd: 'copilot', agentKind: 'copilot', integrationTarget: 'copilot', checkCmd: { binary: 'copilot' }, fallbackCheckCmd: { binary: 'gh', args: ['copilot', '--help'] }, fallbackCmd: 'gh copilot' },
     { label: '$(hubot) Codex CLI', description: 'codex', cmd: 'codex', agentKind: 'codex', integrationTarget: 'codex', checkCmd: { binary: 'codex' } },
     { label: '$(hubot) Gemini CLI', description: 'gemini', cmd: 'gemini', agentKind: 'gemini', checkCmd: { binary: 'gemini' } },
     { label: '$(hubot) OpenCode CLI', description: 'opencode', cmd: 'opencode', agentKind: 'opencode', integrationTarget: 'opencode', checkCmd: { binary: 'opencode' } },
@@ -205,8 +207,21 @@ export async function getInstalledAgentOptions(
     const checks = await Promise.all(
         SUPPORTED_AGENT_DEFINITIONS.map(async (agent) => {
             if (!agent.checkCmd) return { agent, installed: true };
-            const installed = await isCommandAvailable(agent.checkCmd.binary, agent.checkCmd.args);
-            return { agent, installed };
+            const primaryInstalled = await isCommandAvailable(agent.checkCmd.binary, agent.checkCmd.args);
+            if (primaryInstalled) {
+                return { agent, installed: true };
+            }
+            if (agent.fallbackCheckCmd) {
+                const fallbackInstalled = await isCommandAvailable(agent.fallbackCheckCmd.binary, agent.fallbackCheckCmd.args);
+                if (fallbackInstalled) {
+                    const fallbackCmd = agent.fallbackCmd || agent.cmd;
+                    return {
+                        agent: { ...agent, cmd: fallbackCmd, description: fallbackCmd, agentKind: undefined },
+                        installed: true
+                    };
+                }
+            }
+            return { agent, installed: false };
         })
     );
 
@@ -671,10 +686,14 @@ export async function bootstrapWorktreeEnvironment(
     const timeoutMs = options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : 60000;
     const env = Object.assign({}, process.env);
     delete env['HERDR_WORKSPACE'];
+    delete env['HERDR_WORKSPACE_ID'];
+    delete env['HERDR_TAB_ID'];
     delete env['HERDR_PANE_ID'];
     delete env['HERDR_PANE'];
     delete env['HERDR_AGENT'];
     delete env['HERDR_SESSION'];
+    delete env['HERDR_SOCKET_PATH'];
+    delete env['HERDR_ENV'];
 
     const isWin = process.platform === 'win32';
     const shellBin = isWin ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';

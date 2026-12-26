@@ -100,10 +100,14 @@ export async function ensureSessionServerRunning(sessionName: string = 'default'
         // Prepare clean environment for server spawn
         const env = Object.assign({}, process.env);
         delete env['HERDR_WORKSPACE'];
+        delete env['HERDR_WORKSPACE_ID'];
+        delete env['HERDR_TAB_ID'];
         delete env['HERDR_PANE_ID'];
         delete env['HERDR_PANE'];
         delete env['HERDR_AGENT'];
         delete env['HERDR_SESSION'];
+        delete env['HERDR_SOCKET_PATH'];
+        delete env['HERDR_ENV'];
         if (process.env['HERDR_CONFIG_PATH']) {
             env['HERDR_CONFIG_PATH'] = process.env['HERDR_CONFIG_PATH'];
         }
@@ -190,10 +194,14 @@ export function execHerdr(
     };
     // Remove existing Herdr environment variables to avoid nesting limits
     delete mergedEnv['HERDR_WORKSPACE'];
+    delete mergedEnv['HERDR_WORKSPACE_ID'];
+    delete mergedEnv['HERDR_TAB_ID'];
     delete mergedEnv['HERDR_PANE_ID'];
     delete mergedEnv['HERDR_PANE'];
     delete mergedEnv['HERDR_AGENT'];
     delete mergedEnv['HERDR_SESSION'];
+    delete mergedEnv['HERDR_SOCKET_PATH'];
+    delete mergedEnv['HERDR_ENV'];
 
     let options: ExecHerdrOptions = {
         env: mergedEnv,
@@ -247,10 +255,16 @@ export const GIT_CMD_TIMEOUT_MS = 60_000;
 // -----------------------------------------------------------------------------
 export async function runGitCmd(args: string[], cwd: string): Promise<string> {
     return new Promise((resolve, reject) => {
+        const gitEnv: NodeJS.ProcessEnv = {
+            ...process.env,
+            LC_MESSAGES: 'C',
+            LANGUAGE: 'C'
+        };
+        delete gitEnv['LC_ALL'];
         cp.execFile(
             'git',
             args,
-            { cwd, maxBuffer: GIT_CMD_MAX_BUFFER_BYTES, timeout: GIT_CMD_TIMEOUT_MS },
+            { cwd, env: gitEnv, maxBuffer: GIT_CMD_MAX_BUFFER_BYTES, timeout: GIT_CMD_TIMEOUT_MS },
             (error: cp.ExecFileException | null, stdout: string, stderr: string) => {
                 if (error) {
                     // Check if git is missing

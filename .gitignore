@@ -18,3 +18,5 @@ node_modules/
 
 # Local AI planning scratchpads
 docs/superpowers/
+INVENTORY.md
+snapshot.json

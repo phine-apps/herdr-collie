@@ -159,23 +159,44 @@ export function isSafeCliTargetId(id: unknown): id is string {
 }
 
 /**
+ * Resolves Herdr's base configuration directory across platforms:
+ * - Windows: %APPDATA%\herdr (falling back to ~/AppData/Roaming/herdr)
+ * - Unix: $XDG_CONFIG_HOME/herdr (falling back to ~/.config/herdr)
+ */
+export function getHerdrConfigDir(): string {
+    if (process.platform === 'win32') {
+        const appData = process.env['APPDATA'];
+        if (appData && appData.trim()) {
+            return path.join(appData.trim(), 'herdr');
+        }
+        return path.join(os.homedir(), 'AppData', 'Roaming', 'herdr');
+    }
+    const xdgConfigHome = process.env['XDG_CONFIG_HOME'];
+    if (xdgConfigHome && xdgConfigHome.trim()) {
+        return path.join(xdgConfigHome.trim(), 'herdr');
+    }
+    return path.join(os.homedir(), '.config', 'herdr');
+}
+
+/**
  * Resolves the socket path for a given session name.
  */
 export function getSessionSocketPath(sessionName?: string): string {
     const envSocketPath = process.env['HERDR_SOCKET_PATH'];
     const envSession = process.env['HERDR_SESSION'];
+    const configDir = getHerdrConfigDir();
     if (!sessionName || sessionName === 'default') {
         if (envSocketPath && (!sessionName || !envSession || envSession === 'default')) {
             return envSocketPath;
         }
-        return path.join(os.homedir(), '.config', 'herdr', 'herdr.sock');
+        return path.join(configDir, 'herdr.sock');
     }
     if (envSession === sessionName && envSocketPath) {
         return envSocketPath;
     }
     // Sanitize sessionName to prevent path traversal
     const safeSessionName = path.basename(sessionName).replace(/[^a-zA-Z0-9_-]/g, '_');
-    return path.join(os.homedir(), '.config', 'herdr', 'sessions', safeSessionName || 'default', 'herdr.sock');
+    return path.join(configDir, 'sessions', safeSessionName || 'default', 'herdr.sock');
 }
 
 export interface HerdrSocketClientEvents {
@@ -215,6 +236,7 @@ export const DEFAULT_HERDR_SUBSCRIPTIONS = [
     { type: 'pane.moved' },
     { type: 'pane.exited' },
     { type: 'pane.agent_detected' },
+    { type: 'pane.agent_status_changed' },
     { type: 'layout.updated' }
 ];
 
@@ -421,6 +443,19 @@ export class HerdrSocketClient extends EventEmitter {
     }
 
     private handleMessage(message: any): void {
+        // Handle RPC response to the initial events.subscribe request without emitting a spurious event
+        if (message && typeof message === 'object' && message.id === 'collie_sub') {
+            if (message.error) {
+                const errObj = message.error;
+                const errMsg = typeof errObj === 'string'
+                    ? (errObj || 'Herdr subscription error')
+                    : (typeof errObj?.message === 'string' && errObj.message
+                        ? errObj.message
+                        : (typeof errObj?.code === 'string' && errObj.code ? errObj.code : 'Herdr subscription error'));
+                this.emit('error', new Error(errMsg));
+            }
+            return;
+        }
         // Pushed event or broadcast notification invalidates cached snapshot state
         this.invalidateSnapshotCache();
         this.emit('event', message);
@@ -661,7 +696,7 @@ export class HerdrSocketClient extends EventEmitter {
      * Sends prompt to an agent via socket
      */
     public async sendAgentPrompt(agentIdOrPaneId: string, prompt: string): Promise<any> {
-        return await this.request('agent.prompt', { agent: agentIdOrPaneId, prompt });
+        return await this.request('agent.prompt', { target: agentIdOrPaneId, text: prompt });
     }
 
     /**

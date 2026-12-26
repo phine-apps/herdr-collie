@@ -2621,5 +2621,57 @@ describe('AgentHUD & Status Classification Unit Tests', () => {
                 hud.dispose();
             }
         });
+
+        it('unwraps nested Herdr SubscriptionEventEnvelope and EventEnvelope { event, data } payloads in handleSocketEvent', async () => {
+            const { EventEmitter } = require('events');
+            const warningsShown: string[] = [];
+            const origShowWarning = mockVscode.window.showWarningMessage;
+            (mockVscode.window as any).showWarningMessage = async (msg: string) => {
+                warningsShown.push(msg);
+                return undefined;
+            };
+
+            const emitterClient: any = new EventEmitter();
+            emitterClient.isConnected = true;
+            emitterClient.getSnapshot = async () => null;
+
+            const hud = new AgentHUD(emitterClient as unknown as HerdrSocketClient, () => 'default');
+            try {
+                // Real Herdr 0.9.5 SubscriptionEventEnvelope (dot-separated event, no blocked_kind/status_message)
+                emitterClient.emit('event', {
+                    event: 'pane.agent_status_changed',
+                    data: {
+                        pane_id: 'w1:p9',
+                        workspace_id: 'w1',
+                        agent_status: 'blocked',
+                        agent: 'claude',
+                        display_agent: 'Claude Code',
+                        title: 'claude',
+                        state_labels: {}
+                    }
+                });
+                // EventEnvelope variant with optional metadata
+                emitterClient.emit('event', {
+                    event: 'pane_agent_status_changed',
+                    data: {
+                        type: 'pane_agent_status_changed',
+                        pane_id: 'w1:p10',
+                        workspace_id: 'w1',
+                        agent_status: 'blocked',
+                        blocked_kind: 'permission',
+                        status_message: 'Allow npm test?',
+                        display_agent: 'codex'
+                    }
+                });
+                await new Promise(r => setTimeout(r, 20));
+                expect(warningsShown).to.have.lengthOf(2);
+                expect(warningsShown[0]).to.include("Agent 'Claude Code' requires input / confirmation");
+                expect(warningsShown[1]).to.include("Agent 'codex' requires input / confirmation");
+                expect(warningsShown[1]).to.include('Allow npm test?');
+            } finally {
+                mockVscode.window.showWarningMessage = origShowWarning;
+                hud.dispose();
+            }
+        });
     });
 });

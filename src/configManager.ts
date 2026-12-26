@@ -8,7 +8,7 @@ import * as os from 'os';
 import * as crypto from 'crypto';
 import * as toml from 'smol-toml';
 import { isWorkspaceTrusted } from './workspaceTrust';
-import { normalizeConfiguredSessionName, validateSessionName } from './socketClient';
+import { getHerdrConfigDir, normalizeConfiguredSessionName, validateSessionName } from './socketClient';
 
 let originalConfigPathCache: string | null = null;
 let originalEnvConfigPath: string | undefined = undefined;
@@ -25,7 +25,7 @@ export function getOriginalConfigPath(): string {
     if (envPath && !envPath.includes('herdr_config_embedded.toml')) {
         originalConfigPathCache = envPath;
     } else {
-        originalConfigPathCache = path.join(os.homedir(), '.config', 'herdr', 'config.toml');
+        originalConfigPathCache = path.join(getHerdrConfigDir(), 'config.toml');
     }
     return originalConfigPathCache;
 }
@@ -56,8 +56,6 @@ export function generateEmbeddedConfigContent(originalContent: string, hideSideb
         const uiSection = (parsed.ui && typeof parsed.ui === 'object') ? parsed.ui : {};
         parsed.ui = {
             ...uiSection,
-            sidebar_width: 0,
-            sidebar_min_width: 0,
             sidebar_start_collapsed: true,
             sidebar_collapsed_mode: 'hidden'
         };
@@ -65,7 +63,7 @@ export function generateEmbeddedConfigContent(originalContent: string, hideSideb
         return toml.stringify(parsed);
     } catch (e) {
         // Fallback in case of parse error: append/return minimal UI config
-        return originalContent + '\n\n[ui]\nsidebar_width = 0\nsidebar_min_width = 0\nsidebar_start_collapsed = true\nsidebar_collapsed_mode = "hidden"\n';
+        return originalContent + '\n\n[ui]\nsidebar_start_collapsed = true\nsidebar_collapsed_mode = "hidden"\n';
     }
 }
 

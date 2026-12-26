@@ -292,11 +292,12 @@ describe('parsers Unit Tests', () => {
             expect(result[0].statusIcon).to.equal('🟢');
         });
 
-        it('parses real Herdr snapshot agents with pane_id and agent_status', () => {
+        it('parses real Herdr snapshot agents with pane_id, display_agent, and agent_status', () => {
             const snapshot = {
                 agents: [
                     {
                         agent: 'agy',
+                        display_agent: 'Antigravity',
                         agent_status: 'working',
                         pane_id: 'w1:p2',
                         workspace_id: 'w1'
@@ -306,7 +307,7 @@ describe('parsers Unit Tests', () => {
             const result = parseSnapshotAgents(snapshot);
             expect(result).to.have.lengthOf(1);
             expect(result[0].id).to.equal('w1:p2');
-            expect(result[0].name).to.equal('agy');
+            expect(result[0].name).to.equal('Antigravity');
             expect(result[0].status).to.equal('working');
             expect(result[0].statusIcon).to.equal('🟢');
             expect(result[0].isWorking).to.be.true;

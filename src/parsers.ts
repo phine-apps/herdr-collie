@@ -302,7 +302,7 @@ function parseStatusMessage(...candidates: unknown[]): string | undefined {
 
 function resolveAgentIdentifiers(a: JsonRecord): { id: string; name: string; workspaceId?: string } {
     const id = firstNonEmptyString(a.pane_id, a.id, a.name, 'Unknown');
-    const name = firstNonEmptyString(a.name, a.agent, id);
+    const name = firstNonEmptyString(a.name, a.display_agent, a.agent, id);
     let workspaceId = a.workspace_id ? asString(a.workspace_id) : undefined;
     if (!workspaceId && id.includes(':')) {
         workspaceId = id.split(':')[0];
